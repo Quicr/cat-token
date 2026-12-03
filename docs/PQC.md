@@ -4,14 +4,16 @@ This document explains the quantum threat to CAT tokens, summarises the
 IETF and NSA (CNSA 2.0) guidance as of December 2026, and states exactly
 what cat-token does and does not cover. For the provider-level mechanics
 (key encodings, BoringSSL/RustCrypto implementation details, assurance)
-see [CRYPTO-PROVIDERS.md §9](CRYPTO-PROVIDERS.md#9-post-quantum-signatures-ml-dsa-65).
+see [CRYPTO-PROVIDERS.md §9](CRYPTO-PROVIDERS.md#9-post-quantum-signatures-ml-dsa).
 
 **Summary.** With the `pqc` feature, cat-token can sign and verify CWTs
-with ML-DSA-65 (FIPS 204, COSE alg -49, RFC 9964) on both the RustCrypto
-and BoringSSL providers. That meets the IETF's recommended path for
-post-quantum COSE signatures. It does **not** make a deployment CNSA 2.0
-compliant: CNSA 2.0 requires ML-DSA-87 and SHA-384/512, and several
-token features (DPoP, HMAC, ES256/PS256) stay classical. See
+with ML-DSA-65 and ML-DSA-87 (FIPS 204, COSE algs -49 and -50, RFC 9964)
+on both the RustCrypto and BoringSSL providers. That meets the IETF's
+recommended path for post-quantum COSE signatures. ML-DSA-87 token
+signatures meet the CNSA 2.0 signature requirement. A deployment as a
+whole is still **not** CNSA 2.0 compliant: CNSA 2.0 also requires
+SHA-384/512 and a FIPS-validated module, and DPoP proofs, HMAC tokens
+and the CAT claim hashes stay as the spec defines them. See
 [§5](#5-compliance-matrix).
 
 ---
@@ -27,6 +29,7 @@ break, its symmetric ones:
 | ES256 (ECDSA P-256) | Token signatures, DPoP proofs | Broken (Shor) | Forgeable |
 | PS256 (RSA-PSS) | Token signatures | Broken (Shor) | Forgeable |
 | ML-DSA-65 | Token signatures (`pqc`) | None known | Quantum-resistant, NIST category 3 |
+| ML-DSA-87 | Token signatures (`pqc`) | None known | Quantum-resistant, NIST category 5 (CNSA 2.0) |
 | HMAC-SHA-256 | MAC'd tokens | Grover: ~128-bit | Quantum-resistant |
 | AES-256-GCM | COSE_Encrypt0 | Grover: ~128-bit | Quantum-resistant |
 | AES-128-GCM | COSE_Encrypt0 | Grover: ~64-bit | Weakened; prefer AES-256 |
@@ -55,7 +58,7 @@ What this means for CAT specifically:
 
 | Document | What it says | Status (Dec 2026) | cat-token |
 |---|---|---|---|
-| **RFC 9964**, ML-DSA for JOSE and COSE | ML-DSA-44/65/87 as COSE algs -48/-49/-50; new AKP key type (kty 7); pure mode, empty context by default | Published (Proposed Standard) | **ML-DSA-65 implemented** (`pqc`) |
+| **RFC 9964**, ML-DSA for JOSE and COSE | ML-DSA-44/65/87 as COSE algs -48/-49/-50; new AKP key type (kty 7); pure mode, empty context by default | Published (Proposed Standard) | **ML-DSA-65 and ML-DSA-87 implemented** (`pqc`); ML-DSA-44 not |
 | **RFC 9881**, ML-DSA in X.509 | SPKI/PKCS#8 encodings and OIDs; seed-form private keys recommended | Published | Implemented; seed form only |
 | draft-ietf-cose-sphincs-plus, SLH-DSA for JOSE/COSE | Hash-based signatures, very conservative, 7.8–17 KB | Internet-Draft | Not implemented (size) |
 | draft-ietf-jose-pq-composite-sigs | PQ/T hybrids under one alg ID, e.g. ML-DSA-65-ES256 | WG draft, not at IESG | Not implemented (draft unstable) |
@@ -110,9 +113,10 @@ decision.
 
 Points that matter for cat-token:
 
-- **ML-DSA-65 is not CNSA 2.0 compliant.** Only ML-DSA-87 is approved
-  for NSS. This crate's ML-DSA-65 meets the IETF and commercial
-  baseline, not the NSS one.
+- **Use `MlDsa87Algorithm` for NSS.** Only ML-DSA-87 is approved there.
+  ML-DSA-65 meets the IETF and commercial baseline, not the NSS one.
+  Relays serving NSS should allow-list `-50` only, so a downgraded -49
+  token is rejected before signature verification.
 - **SHA-256-based constructions** (HMAC-SHA-256, `catu`/`cath` SHA-256
   matching, JWK thumbprints) are outside CNSA 2.0's hash list. Most of
   these are fixed by CTA-5007-B and RFC 7638, not chosen by this crate.
@@ -124,30 +128,30 @@ Points that matter for cat-token:
 
 | Capability | How |
 |---|---|
-| ML-DSA-65 token signing and verification | `MlDsa65Algorithm` (`pqc` feature), COSE alg `ALG_ML_DSA_65 = -49` |
+| ML-DSA token signing and verification | `MlDsa65Algorithm` (COSE `-49`) and `MlDsa87Algorithm` (COSE `-50`, CNSA 2.0), `pqc` feature |
 | Two independent implementations | RustCrypto `ml-dsa` 0.1.2 (pure Rust) and BoringSSL `MLDSA65_*` (`pqc,boringssl`) |
-| Standard key formats | RFC 9881 SPKI and seed-form PKCS#8, PEM or DER; raw 1952-byte public key (the COSE AKP `pub` value) via `from_public_key_bytes` |
-| Fail-closed policy | Exact 3309-byte signature and 1952-byte key; canonical encodings only; key↔alg binding; verify-only keys can't sign |
-| Explicit relay opt-in | `-49` is only accepted by a decoder holding an `MlDsa65Algorithm` key; `AdmissionPolicy` pins the set |
+| Standard key formats | RFC 9881 SPKI and seed-form PKCS#8, PEM or DER; raw public key (the COSE AKP `pub` value) via `from_public_key_bytes` |
+| Fail-closed policy | Exact signature and key lengths per parameter set (3309/1952 B, 4627/2592 B); canonical encodings only; key↔alg and key↔parameter-set binding; verify-only keys can't sign |
+| Explicit relay opt-in | `-49`/`-50` is only accepted by a decoder holding a key of that parameter set; `AdmissionPolicy` pins the set |
 | Key hygiene | Seed and expanded key zeroized on drop on both providers (the BoringSSL path wipes the full ~24 KiB expanded key, which `boring` itself does not) |
 | Assurance | RFC 9881 example key KAT on both providers, cross-provider interop, pinned deterministic signature, tamper/length/confusion checks (see CRYPTO-PROVIDERS.md §9) |
-| Pluggable backends | Any `CryptoProvider` can add ML-DSA by implementing `SignatureAlgorithm::MlDsa65` and passing `crypto::conformance` |
+| Pluggable backends | Any `CryptoProvider` can add ML-DSA by implementing `SignatureAlgorithm::MlDsa65` / `MlDsa87` and passing `crypto::conformance` |
 
 ### Migration recipe
 
 1. **Relays first.** Build with `pqc` (and `boringssl` if you want the more
-   widely deployed, faster backend). Add the issuer's ML-DSA-65 public key to
+   widely deployed, faster backend). Add the issuer's ML-DSA public key (65, or 87 for CNSA 2.0) to
    the `KeyRingResolver` next to the existing ES256 key, under a
    separate `kid`.
 2. **Pin the accepted algorithms.** Use
    `AdmissionPolicy::with_allowed_algorithms(vec![ALG_ES256, ALG_ML_DSA_65])`
    during the overlap, then `vec![ALG_ML_DSA_65]` once every issuer has
    switched.
-   Relay cost is not a blocker: ML-DSA-65 verify is 53 µs on RustCrypto
-   (ES256 is 175 µs) and 32 µs on BoringSSL (ES256 is 27 µs). See
-   CRYPTO-PROVIDERS.md §9.
-3. **Issuers switch.** Sign with `MlDsa65Algorithm`. Tokens grow from
-   about 250 B to about 3.5 KB, under the 16 KiB default cap. Check HTTP
+   Relay cost is not a blocker. On RustCrypto, ML-DSA-65 / -87 verify
+   in 52 / 78 µs (ES256 takes 175 µs). On BoringSSL they take 32 / 54 µs
+   (ES256 takes 27 µs). See CRYPTO-PROVIDERS.md §9.
+3. **Issuers switch.** Sign with `MlDsa65Algorithm` or `MlDsa87Algorithm`.
+   Tokens grow from about 250 B to about 3.5 KB (65) or 4.8 KB (87), under the 16 KiB default cap. Check HTTP
    header limits, CDN header limits and MoQT parameter sizes along the
    path.
 4. **Retire the classical key.** Remove ES256 from the resolver and the
@@ -161,7 +165,7 @@ Points that matter for cat-token:
 
 | Requirement | IETF baseline | CNSA 2.0 | cat-token today |
 |---|---|---|---|
-| PQ token signature | ML-DSA (RFC 9964) | ML-DSA-87 | ✅ ML-DSA-65 · ❌ ML-DSA-87 not yet implemented |
+| PQ token signature | ML-DSA (RFC 9964) | ML-DSA-87 | ✅ ML-DSA-65 and ML-DSA-87 |
 | PQ DPoP proofs | ML-DSA JWK (AKP) | ML-DSA-87 | ❌ DPoP is ES256/PS256 only |
 | Hybrid PQ/T signatures | Composite (draft) | Not required | ❌ Waiting on draft-ietf-jose-pq-composite-sigs |
 | Symmetric encryption | AES-128/256 | AES-256 | ✅ AES-256-GCM available · ⚠️ AES-128-GCM also accepted |
@@ -179,11 +183,11 @@ Points that matter for cat-token:
 ### In scope
 
 - **CWT token signatures.** Issuing and verifying CAT tokens with
-  ML-DSA-65, on every compiled provider, through the standard
+  ML-DSA-65 and ML-DSA-87, on every compiled provider, through the standard
   `encode_token` / `Decoder` / `KeyResolver` / `AdmissionPolicy` APIs.
 - **Key import and export** in the RFC 9881 formats (PEM/DER SPKI,
   seed-form PKCS#8) and as the raw COSE AKP public key.
-- **Provider contract** for ML-DSA-65, so additional backends can
+- **Provider contract** for both ML-DSA parameter sets, so additional backends can
   implement it and be checked by `crypto::conformance`.
 - **Symmetric primitives already at a quantum-safe strength**:
   AES-256-GCM `COSE_Encrypt0`, and HMAC-SHA-256 as a MAC.
@@ -202,13 +206,12 @@ Points that matter for cat-token:
 
 | Item | Effort | Trigger |
 |---|---|---|
-| ML-DSA-87 (`MlDsa87Algorithm`, alg -50) for CNSA 2.0 | Small: same provider pattern, both libraries support it | Request from an NSS deployment |
 | ML-DSA-44 (alg -48) | Small | Size-constrained paths |
 | ML-DSA DPoP proofs (JWK AKP key type, RFC 9964 §5) | Medium: JWK parsing, thumbprints, DPoP alg allow-list | Clients with PQ keys |
 | Composite ML-DSA-65-ES256 | Medium: composite encoding per draft | draft-ietf-jose-pq-composite-sigs reaching IESG |
 | FIPS build (`boring/fips`) | Medium: FIPS BoringSSL toolchain in CI | Compliance requirement |
 | Wycheproof/ACVP ML-DSA vectors in-tree | Small | Next hardening pass |
-| CAT-4-MOQT profile registration of -49 | Spec work | Working-group consensus |
+| CAT-4-MOQT profile registration of -49 / -50 | Spec work | Working-group consensus |
 
 ---
 

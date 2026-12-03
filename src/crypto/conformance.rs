@@ -14,7 +14,7 @@
 //!
 //! The suite covers published known-answer vectors (FIPS 180-4, RFC 4231,
 //! the GCM specification, RFC 6979, and with the `pqc` feature the RFC 9881
-//! ML-DSA-65 example key), the error contract on malformed
+//! ML-DSA-65 and ML-DSA-87 example keys), the error contract on malformed
 //! input, key-type confusion, and tamper detection. PS256 key generation is
 //! slow in unoptimised builds, so expect a few seconds per provider.
 
@@ -150,7 +150,9 @@ pub fn check_provider(provider: &'static dyn CryptoProvider) -> Result<(), Confo
     check_ps256(&c)?;
     check_key_confusion(&c)?;
     #[cfg(feature = "pqc")]
-    check_ml_dsa_65(&c)?;
+    for (set, kat) in ML_DSA_EXAMPLE_SPKI_SHA256 {
+        check_ml_dsa(&c, set, kat)?;
+    }
     Ok(())
 }
 
@@ -411,88 +413,90 @@ fn signature_algorithms() -> Vec<SignatureAlgorithm> {
         SignatureAlgorithm::Ps256,
         #[cfg(feature = "pqc")]
         SignatureAlgorithm::MlDsa65,
+        #[cfg(feature = "pqc")]
+        SignatureAlgorithm::MlDsa87,
     ]
 }
 
-/// SHA-256 of the RFC 9881 / LAMPS `ML-DSA-65.pub` example SPKI, whose
-/// private key is the seed `00 01 .. 1f` (`ML-DSA-65-seed.priv`).
+/// SHA-256 of the RFC 9881 / LAMPS `ML-DSA-{65,87}.pub` example SPKIs,
+/// whose private key is the seed `00 01 .. 1f` (`ML-DSA-*-seed.priv`).
 #[cfg(feature = "pqc")]
-const ML_DSA_65_EXAMPLE_SPKI_SHA256: &str =
-    "b8b62131bfbe84433efb2273d7f5b87f7a22854a2cfd366fc2aead86d837c52d";
+const ML_DSA_EXAMPLE_SPKI_SHA256: [(super::mldsa::MlDsaParameterSet, &str); 2] = [
+    (
+        super::mldsa::MlDsaParameterSet::MlDsa65,
+        "b8b62131bfbe84433efb2273d7f5b87f7a22854a2cfd366fc2aead86d837c52d",
+    ),
+    (
+        super::mldsa::MlDsaParameterSet::MlDsa87,
+        "07e57c4f14dbad1267f621ec3777b4e2e6c4fbc4c22fbb87510ff8e0b3c6a642",
+    ),
+];
 
 #[cfg(feature = "pqc")]
-fn check_ml_dsa_65(c: &Ctx) -> Check {
-    use super::mldsa::{ML_DSA_65_SIGNATURE_BYTES, ml_dsa_65_pkcs8};
+fn check_ml_dsa(c: &Ctx, set: super::mldsa::MlDsaParameterSet, kat_sha256: &str) -> Check {
+    use super::mldsa::{MlDsaParameterSet, pkcs8};
     let p = c.provider;
-    let ml = SignatureAlgorithm::MlDsa65;
+    let ml = set.signature_algorithm();
+    let name = set.name();
+    let sig_len = set.signature_len();
 
     // Known answer: the LAMPS example seed expands to the published key.
     let seed: [u8; 32] = std::array::from_fn(|i| i as u8);
-    let pkcs8 = ml_dsa_65_pkcs8(&seed);
-    let kat = c.ok(p.signing_key_from_pkcs8_der(ml, &pkcs8), "mldsa65-kat")?;
-    c.ensure(kat.algorithm() == ml, "mldsa65-kat", "wrong algorithm tag")?;
-    let spki = c.ok(kat.public_key_spki_der(), "mldsa65-kat")?;
+    let der = pkcs8(set, &seed);
+    let kat = c.ok(p.signing_key_from_pkcs8_der(ml, &der), "mldsa-kat")?;
+    c.ensure(kat.algorithm() == ml, "mldsa-kat", "wrong algorithm tag")?;
+    let spki = c.ok(kat.public_key_spki_der(), "mldsa-kat")?;
     c.ensure(
-        p.sha256(&spki).to_vec() == hex(ML_DSA_65_EXAMPLE_SPKI_SHA256),
-        "mldsa65-kat",
-        "seed 00..1f does not expand to the RFC 9881 example public key",
+        p.sha256(&spki).to_vec() == hex(kat_sha256),
+        "mldsa-kat",
+        format!("{name}: seed 00..1f does not expand to the RFC 9881 example public key"),
     )?;
 
-    let sk = c.ok(p.generate_signing_key(ml), "mldsa65-generate")?;
+    let sk = c.ok(p.generate_signing_key(ml), "mldsa-generate")?;
     c.ensure(
         sk.algorithm() == ml,
-        "mldsa65-generate",
+        "mldsa-generate",
         "wrong algorithm tag",
     )?;
-    let spki = c.ok(sk.public_key_spki_der(), "mldsa65-spki")?;
-    let vk = c.ok(p.verifying_key_from_spki_der(ml, &spki), "mldsa65-import")?;
+    let spki = c.ok(sk.public_key_spki_der(), "mldsa-spki")?;
+    let vk = c.ok(p.verifying_key_from_spki_der(ml, &spki), "mldsa-import")?;
+    c.ensure(vk.algorithm() == ml, "mldsa-import", "wrong algorithm tag")?;
     c.ensure(
-        vk.algorithm() == ml,
-        "mldsa65-import",
-        "wrong algorithm tag",
-    )?;
-    c.ensure(
-        c.ok(vk.spki_der(), "mldsa65-spki")? == spki,
-        "mldsa65-spki",
-        "SPKI round trip",
+        c.ok(vk.spki_der(), "mldsa-spki")? == spki,
+        "mldsa-spki",
+        format!("{name}: SPKI round trip"),
     )?;
 
     let msg = b"cat-token conformance";
-    let sig = c.ok(sk.sign(msg), "mldsa65-sign")?;
+    let sig = c.ok(sk.sign(msg), "mldsa-sign")?;
     c.ensure(
-        sig.len() == ML_DSA_65_SIGNATURE_BYTES,
-        "mldsa65-sign",
-        format!("{}-byte signature", sig.len()),
+        sig.len() == sig_len,
+        "mldsa-sign",
+        format!("{name}: {}-byte signature", sig.len()),
     )?;
-    c.ok(vk.verify(msg, &sig), "mldsa65-verify")?;
-    c.verify_fails(
-        vk.verify(b"cat-token conformancE", &sig),
-        "mldsa65-wrong-msg",
-    )?;
+    c.ok(vk.verify(msg, &sig), "mldsa-verify")?;
+    c.verify_fails(vk.verify(b"cat-token conformancE", &sig), "mldsa-wrong-msg")?;
     // Flip a bit in each signature component: c~ (challenge), z, and the
     // hint encoding at the tail.
     for (check, at) in [
-        ("mldsa65-tamper-c", 0),
-        ("mldsa65-tamper-z", 1000),
-        ("mldsa65-tamper-h", ML_DSA_65_SIGNATURE_BYTES - 1),
+        ("mldsa-tamper-c", 0),
+        ("mldsa-tamper-z", 1000),
+        ("mldsa-tamper-h", sig_len - 1),
     ] {
         let mut bad = sig.clone();
         bad[at] ^= 0x01;
         c.verify_fails(vk.verify(msg, &bad), check)?;
     }
-    c.verify_fails(vk.verify(msg, &sig[1..]), "mldsa65-short")?;
+    c.verify_fails(vk.verify(msg, &sig[1..]), "mldsa-short")?;
     c.verify_fails(
         vk.verify(msg, &[sig.as_slice(), &[0]].concat()),
-        "mldsa65-long",
+        "mldsa-long",
     )?;
-    c.verify_fails(
-        vk.verify(msg, &[0u8; ML_DSA_65_SIGNATURE_BYTES]),
-        "mldsa65-zero",
-    )?;
-    c.verify_fails(vk.verify(msg, &[]), "mldsa65-empty")?;
+    c.verify_fails(vk.verify(msg, &vec![0u8; sig_len]), "mldsa-zero")?;
+    c.verify_fails(vk.verify(msg, &[]), "mldsa-empty")?;
     // A signature by a different key.
-    let other = c.ok(kat.sign(msg), "mldsa65-sign")?;
-    c.verify_fails(vk.verify(msg, &other), "mldsa65-wrong-key")?;
+    let other = c.ok(kat.sign(msg), "mldsa-sign")?;
+    c.verify_fails(vk.verify(msg, &other), "mldsa-wrong-key")?;
 
     // Key confusion and strict encodings.
     c.rejects(
@@ -516,28 +520,42 @@ fn check_ml_dsa_65(c: &Ctx) -> Check {
         "confusion-mldsa-as-rsa",
     )?;
     c.rejects(
-        p.signing_key_from_pkcs8_der(SignatureAlgorithm::Es256, &pkcs8),
+        p.signing_key_from_pkcs8_der(SignatureAlgorithm::Es256, &der),
         "confusion-mldsa-as-ec",
     )?;
+    // A key of one parameter set is never accepted as another.
+    for other in [MlDsaParameterSet::MlDsa65, MlDsaParameterSet::MlDsa87] {
+        if other == set {
+            continue;
+        }
+        c.rejects(
+            p.verifying_key_from_spki_der(other.signature_algorithm(), &spki),
+            "confusion-mldsa-parameter-set",
+        )?;
+        c.rejects(
+            p.signing_key_from_pkcs8_der(other.signature_algorithm(), &der),
+            "confusion-mldsa-parameter-set",
+        )?;
+    }
     let mut trailing = spki.clone();
     trailing.push(0);
     c.rejects(
         p.verifying_key_from_spki_der(ml, &trailing),
-        "mldsa65-spki-trailing",
+        "mldsa-spki-trailing",
     )?;
     c.rejects(
         p.verifying_key_from_spki_der(ml, &spki[..spki.len() - 1]),
-        "mldsa65-spki-truncated",
+        "mldsa-spki-truncated",
     )?;
-    let mut trailing = pkcs8.to_vec();
+    let mut trailing = der.to_vec();
     trailing.push(0);
     c.rejects(
         p.signing_key_from_pkcs8_der(ml, &trailing),
-        "mldsa65-pkcs8-trailing",
+        "mldsa-pkcs8-trailing",
     )?;
     c.rejects(
-        p.signing_key_from_pkcs8_der(ml, &pkcs8[..pkcs8.len() - 1]),
-        "mldsa65-pkcs8-truncated",
+        p.signing_key_from_pkcs8_der(ml, &der[..der.len() - 1]),
+        "mldsa-pkcs8-truncated",
     )
 }
 

@@ -76,11 +76,9 @@ impl CryptoProvider for RustCryptoProvider {
                 Ok(Box::new(Ps256Signer::new(key)))
             }
             #[cfg(feature = "pqc")]
-            SignatureAlgorithm::MlDsa65 => {
-                let mut seed = zeroize::Zeroizing::new([0u8; super::mldsa::ML_DSA_SEED_BYTES]);
-                self.fill_random(seed.as_mut())?;
-                Ok(Box::new(pqc::MlDsa65Signer::from_seed(&seed)))
-            }
+            SignatureAlgorithm::MlDsa65 => pqc::generate(self, MlDsaParameterSet::MlDsa65),
+            #[cfg(feature = "pqc")]
+            SignatureAlgorithm::MlDsa87 => pqc::generate(self, MlDsaParameterSet::MlDsa87),
         }
     }
 
@@ -103,11 +101,9 @@ impl CryptoProvider for RustCryptoProvider {
                 Ok(Box::new(Ps256Signer::new(key)))
             }
             #[cfg(feature = "pqc")]
-            SignatureAlgorithm::MlDsa65 => {
-                let seed = super::mldsa::ml_dsa_65_seed_from_pkcs8(der)
-                    .ok_or_else(|| key_err("invalid ML-DSA-65 PKCS#8 private key"))?;
-                Ok(Box::new(pqc::MlDsa65Signer::from_seed(&seed)))
-            }
+            SignatureAlgorithm::MlDsa65 => pqc::signer_from_pkcs8(MlDsaParameterSet::MlDsa65, der),
+            #[cfg(feature = "pqc")]
+            SignatureAlgorithm::MlDsa87 => pqc::signer_from_pkcs8(MlDsaParameterSet::MlDsa87, der),
         }
     }
 
@@ -133,11 +129,9 @@ impl CryptoProvider for RustCryptoProvider {
                 }))
             }
             #[cfg(feature = "pqc")]
-            SignatureAlgorithm::MlDsa65 => {
-                let raw = super::mldsa::ml_dsa_65_public_key_from_spki(der)
-                    .ok_or_else(|| key_err("invalid ML-DSA-65 public key"))?;
-                Ok(Box::new(pqc::MlDsa65Verifier::from_bytes(raw)))
-            }
+            SignatureAlgorithm::MlDsa65 => pqc::verifier_from_spki(MlDsaParameterSet::MlDsa65, der),
+            #[cfg(feature = "pqc")]
+            SignatureAlgorithm::MlDsa87 => pqc::verifier_from_spki(MlDsaParameterSet::MlDsa87, der),
         }
     }
 
@@ -331,75 +325,124 @@ fn spki_of(key: &impl EncodePublicKey) -> Result<Vec<u8>, CatError> {
 }
 
 #[cfg(feature = "pqc")]
+use super::mldsa::MlDsaParameterSet;
+
+#[cfg(feature = "pqc")]
 mod pqc {
-    use super::super::mldsa::{ML_DSA_65_PUBLIC_KEY_BYTES, ML_DSA_SEED_BYTES, ml_dsa_65_spki};
-    use super::super::provider::{SignatureAlgorithm, SigningKeyHandle, VerifyingKeyHandle};
+    use super::super::mldsa::{self, ML_DSA_SEED_BYTES, MlDsaParameterSet};
+    use super::super::provider::{
+        CryptoProvider, SignatureAlgorithm, SigningKeyHandle, VerifyingKeyHandle,
+    };
     use super::key_err;
     use crate::CatError;
     use ml_dsa::signature::{Keypair, Signer, Verifier};
-    use ml_dsa::{EncodedVerifyingKey, MlDsa65, Signature, SigningKey, VerifyingKey};
+    use ml_dsa::{
+        EncodedVerifyingKey, MlDsa65, MlDsa87, MlDsaParams, Signature, SigningKey, VerifyingKey,
+    };
+    use zeroize::Zeroizing;
 
-    // With the `zeroize` feature, `ml_dsa::SigningKey` wipes both the seed
-    // and the expanded key on drop.
-    pub(super) struct MlDsa65Signer {
-        key: SigningKey<MlDsa65>,
-        public: [u8; ML_DSA_65_PUBLIC_KEY_BYTES],
+    pub(super) fn generate(
+        provider: &dyn CryptoProvider,
+        set: MlDsaParameterSet,
+    ) -> Result<Box<dyn SigningKeyHandle>, CatError> {
+        let mut seed = Zeroizing::new([0u8; ML_DSA_SEED_BYTES]);
+        provider.fill_random(seed.as_mut())?;
+        Ok(signer(set, &seed))
     }
 
-    impl MlDsa65Signer {
-        pub(super) fn from_seed(seed: &[u8; ML_DSA_SEED_BYTES]) -> Self {
-            let key = SigningKey::<MlDsa65>::from_seed(&(*seed).into());
-            let mut public = [0u8; ML_DSA_65_PUBLIC_KEY_BYTES];
-            public.copy_from_slice(&key.verifying_key().encode());
-            Self { key, public }
+    pub(super) fn signer_from_pkcs8(
+        set: MlDsaParameterSet,
+        der: &[u8],
+    ) -> Result<Box<dyn SigningKeyHandle>, CatError> {
+        let seed = mldsa::seed_from_pkcs8(set, der)
+            .ok_or_else(|| key_err("invalid ML-DSA PKCS#8 private key"))?;
+        Ok(signer(set, &seed))
+    }
+
+    pub(super) fn verifier_from_spki(
+        set: MlDsaParameterSet,
+        der: &[u8],
+    ) -> Result<Box<dyn VerifyingKeyHandle>, CatError> {
+        let raw = mldsa::public_key_from_spki(set, der)
+            .ok_or_else(|| key_err("invalid ML-DSA public key"))?;
+        match set {
+            MlDsaParameterSet::MlDsa65 => MlDsaVerifier::<MlDsa65>::boxed(set, raw),
+            MlDsaParameterSet::MlDsa87 => MlDsaVerifier::<MlDsa87>::boxed(set, raw),
         }
     }
 
-    impl SigningKeyHandle for MlDsa65Signer {
+    fn signer(set: MlDsaParameterSet, seed: &[u8; ML_DSA_SEED_BYTES]) -> Box<dyn SigningKeyHandle> {
+        match set {
+            MlDsaParameterSet::MlDsa65 => Box::new(MlDsaSigner::<MlDsa65>::from_seed(set, seed)),
+            MlDsaParameterSet::MlDsa87 => Box::new(MlDsaSigner::<MlDsa87>::from_seed(set, seed)),
+        }
+    }
+
+    // With the `zeroize` feature, `ml_dsa::SigningKey` wipes both the seed
+    // and the expanded key on drop.
+    struct MlDsaSigner<P: MlDsaParams> {
+        set: MlDsaParameterSet,
+        key: SigningKey<P>,
+        spki: Vec<u8>,
+    }
+
+    impl<P: MlDsaParams> MlDsaSigner<P> {
+        fn from_seed(set: MlDsaParameterSet, seed: &[u8; ML_DSA_SEED_BYTES]) -> Self {
+            let key = SigningKey::<P>::from_seed(&(*seed).into());
+            let spki = [set.spki_prefix().as_slice(), &key.verifying_key().encode()].concat();
+            Self { set, key, spki }
+        }
+    }
+
+    impl<P: MlDsaParams> SigningKeyHandle for MlDsaSigner<P> {
         fn algorithm(&self) -> SignatureAlgorithm {
-            SignatureAlgorithm::MlDsa65
+            self.set.signature_algorithm()
         }
 
         fn sign(&self, msg: &[u8]) -> Result<Vec<u8>, CatError> {
             // FIPS 204 deterministic variant, empty context: no RNG
             // dependency at sign time (the ML-DSA analogue of RFC 6979).
-            let sig: Signature<MlDsa65> = self
+            let sig: Signature<P> = self
                 .key
                 .try_sign(msg)
-                .map_err(|_| key_err("ML-DSA-65 signing failed"))?;
+                .map_err(|_| key_err("ML-DSA signing failed"))?;
             Ok(sig.encode().to_vec())
         }
 
         fn public_key_spki_der(&self) -> Result<Vec<u8>, CatError> {
-            Ok(ml_dsa_65_spki(&self.public))
+            Ok(self.spki.clone())
         }
     }
 
-    pub(super) struct MlDsa65Verifier {
-        key: VerifyingKey<MlDsa65>,
-        public: [u8; ML_DSA_65_PUBLIC_KEY_BYTES],
+    struct MlDsaVerifier<P: MlDsaParams> {
+        set: MlDsaParameterSet,
+        key: VerifyingKey<P>,
     }
 
-    impl MlDsa65Verifier {
-        pub(super) fn from_bytes(public: &[u8; ML_DSA_65_PUBLIC_KEY_BYTES]) -> Self {
-            // Every 1952-byte string is a well-formed ML-DSA-65 public key
-            // (rho || packed 10-bit t1), so decoding cannot fail.
-            let encoded = EncodedVerifyingKey::<MlDsa65>::from(*public);
-            Self {
+    impl<P: MlDsaParams + 'static> MlDsaVerifier<P> {
+        fn boxed(
+            set: MlDsaParameterSet,
+            raw: &[u8],
+        ) -> Result<Box<dyn VerifyingKeyHandle>, CatError> {
+            // Every correctly sized string is a well-formed ML-DSA public
+            // key (rho || packed 10-bit t1), so only the length can fail.
+            let encoded = EncodedVerifyingKey::<P>::try_from(raw)
+                .map_err(|_| key_err("invalid ML-DSA public key"))?;
+            Ok(Box::new(Self {
+                set,
                 key: VerifyingKey::decode(&encoded),
-                public: *public,
-            }
+            }))
         }
     }
 
-    impl VerifyingKeyHandle for MlDsa65Verifier {
+    impl<P: MlDsaParams> VerifyingKeyHandle for MlDsaVerifier<P> {
         fn algorithm(&self) -> SignatureAlgorithm {
-            SignatureAlgorithm::MlDsa65
+            self.set.signature_algorithm()
         }
 
         fn verify(&self, msg: &[u8], signature: &[u8]) -> Result<(), CatError> {
             // `try_from` rejects wrong lengths and malformed hint encodings.
-            let sig = Signature::<MlDsa65>::try_from(signature)
+            let sig = Signature::<P>::try_from(signature)
                 .map_err(|_| CatError::SignatureVerificationFailed)?;
             self.key
                 .verify(msg, &sig)
@@ -407,7 +450,8 @@ mod pqc {
         }
 
         fn spki_der(&self) -> Result<Vec<u8>, CatError> {
-            Ok(ml_dsa_65_spki(&self.public))
+            mldsa::spki(self.set, &self.key.encode())
+                .ok_or_else(|| key_err("ML-DSA public key encoding failed"))
         }
     }
 }

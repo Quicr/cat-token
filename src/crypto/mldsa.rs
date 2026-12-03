@@ -1,16 +1,24 @@
 // SPDX-FileCopyrightText: Copyright (c) 2022 Quicr
 // SPDX-License-Identifier: BSD-2-Clause
 
-//! ML-DSA-65 (FIPS 204) post-quantum token signatures.
+//! ML-DSA (FIPS 204) post-quantum token signatures.
 //!
-//! Compiled with the `pqc` feature. [`MlDsa65Algorithm`] signs CWTs with
-//! COSE algorithm [`ALG_ML_DSA_65`] (RFC 9964), pure mode with an empty
-//! context string, on any [`CryptoProvider`] that implements
-//! [`SignatureAlgorithm::MlDsa65`].
+//! Compiled with the `pqc` feature. Two parameter sets are supported,
+//! both in pure mode with an empty context string (RFC 9964):
+//!
+//! | Type | COSE alg | NIST category | Public key | Signature |
+//! |---|---:|---:|---:|---:|
+//! | [`MlDsa65Algorithm`] | [`ALG_ML_DSA_65`] (-49) | 3 | 1952 B | 3309 B |
+//! | [`MlDsa87Algorithm`] | [`ALG_ML_DSA_87`] (-50) | 5 | 2592 B | 4627 B |
+//!
+//! ML-DSA-87 is the parameter set NSA CNSA 2.0 requires for National
+//! Security Systems; ML-DSA-65 is the general-purpose default. Either runs
+//! on any [`CryptoProvider`] that implements the matching
+//! [`SignatureAlgorithm`] variant.
 //!
 //! ML-DSA is not in the CTA-5007-B / CAT-4-MOQT algorithm set: relays only
-//! accept it when they are handed an `MlDsa65Algorithm` key, and should pin
-//! it with an `AdmissionPolicy` allow-list like any other algorithm.
+//! accept it when they are handed an ML-DSA key, and should pin it with an
+//! `AdmissionPolicy` allow-list like any other algorithm.
 //!
 //! # Key encodings
 //!
@@ -18,7 +26,8 @@
 //! string is accepted for each, so every provider parses identically:
 //!
 //! - public key: `SubjectPublicKeyInfo` with OID `id-ml-dsa-65`
-//!   (2.16.840.1.101.3.4.3.18), absent parameters, 1952-byte key;
+//!   (2.16.840.1.101.3.4.3.18) or `id-ml-dsa-87` (…3.19), absent
+//!   parameters;
 //! - private key: PKCS#8 v1 `OneAsymmetricKey` holding the 32-byte
 //!   `seed [0]` form. The `expandedKey` and `both` forms are rejected:
 //!   the seed is the RFC 9881 recommended format and the only one that
@@ -33,26 +42,109 @@ use zeroize::Zeroizing;
 
 /// COSE algorithm ID for ML-DSA-65 (RFC 9964 registration).
 pub const ALG_ML_DSA_65: i64 = -49;
+/// COSE algorithm ID for ML-DSA-87 (RFC 9964 registration).
+pub const ALG_ML_DSA_87: i64 = -50;
 
-/// ML-DSA-65 encoded public key length in bytes (FIPS 204 Table 2).
-pub const ML_DSA_65_PUBLIC_KEY_BYTES: usize = 1952;
-/// ML-DSA-65 signature length in bytes (FIPS 204 Table 2).
-pub const ML_DSA_65_SIGNATURE_BYTES: usize = 3309;
-/// ML-DSA private key seed length in bytes (FIPS 204 Algorithm 1).
+/// ML-DSA private key seed length in bytes, for every parameter set
+/// (FIPS 204 Algorithm 1).
 pub const ML_DSA_SEED_BYTES: usize = 32;
+
+/// An ML-DSA parameter set (FIPS 204 Table 1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum MlDsaParameterSet {
+    /// ML-DSA-65, NIST security category 3.
+    MlDsa65,
+    /// ML-DSA-87, NIST security category 5 (CNSA 2.0).
+    MlDsa87,
+}
+
+impl MlDsaParameterSet {
+    /// The parameter set behind `alg`, or `None` for a non-ML-DSA algorithm.
+    pub const fn from_signature_algorithm(alg: SignatureAlgorithm) -> Option<Self> {
+        match alg {
+            SignatureAlgorithm::MlDsa65 => Some(Self::MlDsa65),
+            SignatureAlgorithm::MlDsa87 => Some(Self::MlDsa87),
+            _ => None,
+        }
+    }
+
+    /// The matching provider algorithm.
+    pub const fn signature_algorithm(self) -> SignatureAlgorithm {
+        match self {
+            Self::MlDsa65 => SignatureAlgorithm::MlDsa65,
+            Self::MlDsa87 => SignatureAlgorithm::MlDsa87,
+        }
+    }
+
+    /// The COSE algorithm identifier (RFC 9964).
+    pub const fn cose_id(self) -> i64 {
+        match self {
+            Self::MlDsa65 => ALG_ML_DSA_65,
+            Self::MlDsa87 => ALG_ML_DSA_87,
+        }
+    }
+
+    /// Display name, e.g. `"ML-DSA-65"`.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::MlDsa65 => "ML-DSA-65",
+            Self::MlDsa87 => "ML-DSA-87",
+        }
+    }
+
+    /// Encoded public key length in bytes (FIPS 204 Table 2).
+    pub const fn public_key_len(self) -> usize {
+        match self {
+            Self::MlDsa65 => 1952,
+            Self::MlDsa87 => 2592,
+        }
+    }
+
+    /// Signature length in bytes (FIPS 204 Table 2).
+    pub const fn signature_len(self) -> usize {
+        match self {
+            Self::MlDsa65 => 3309,
+            Self::MlDsa87 => 4627,
+        }
+    }
+
+    pub(crate) fn spki_prefix(self) -> &'static [u8; 22] {
+        match self {
+            Self::MlDsa65 => &SPKI_PREFIX_65,
+            Self::MlDsa87 => &SPKI_PREFIX_87,
+        }
+    }
+
+    fn pkcs8_prefix(self) -> &'static [u8; 22] {
+        match self {
+            Self::MlDsa65 => &PKCS8_SEED_PREFIX_65,
+            Self::MlDsa87 => &PKCS8_SEED_PREFIX_87,
+        }
+    }
+}
 
 /// DER `SubjectPublicKeyInfo` header for ML-DSA-65: SEQUENCE (1970) {
 /// AlgorithmIdentifier { id-ml-dsa-65 }, BIT STRING (1953, 0 unused) }.
-const SPKI_PREFIX: [u8; 22] = [
+const SPKI_PREFIX_65: [u8; 22] = [
     0x30, 0x82, 0x07, 0xb2, // SEQUENCE, 1970 bytes
     0x30, 0x0b, // AlgorithmIdentifier
     0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x12, // id-ml-dsa-65
     0x03, 0x82, 0x07, 0xa1, 0x00, // BIT STRING, 1953 bytes, 0 unused bits
 ];
 
+/// DER `SubjectPublicKeyInfo` header for ML-DSA-87: SEQUENCE (2610) {
+/// AlgorithmIdentifier { id-ml-dsa-87 }, BIT STRING (2593, 0 unused) }.
+const SPKI_PREFIX_87: [u8; 22] = [
+    0x30, 0x82, 0x0a, 0x32, // SEQUENCE, 2610 bytes
+    0x30, 0x0b, // AlgorithmIdentifier
+    0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x13, // id-ml-dsa-87
+    0x03, 0x82, 0x0a, 0x21, 0x00, // BIT STRING, 2593 bytes, 0 unused bits
+];
+
 /// DER PKCS#8 v1 header for an ML-DSA-65 seed: SEQUENCE (52) { INTEGER 0,
 /// AlgorithmIdentifier { id-ml-dsa-65 }, OCTET STRING (34) { [0] (32) } }.
-const PKCS8_SEED_PREFIX: [u8; 22] = [
+const PKCS8_SEED_PREFIX_65: [u8; 22] = [
     0x30, 0x34, // SEQUENCE, 52 bytes
     0x02, 0x01, 0x00, // version v1
     0x30, 0x0b, // AlgorithmIdentifier
@@ -61,225 +153,340 @@ const PKCS8_SEED_PREFIX: [u8; 22] = [
     0x80, 0x20, // seed [0] IMPLICIT OCTET STRING, 32 bytes
 ];
 
-/// The raw 1952-byte public key inside an ML-DSA-65 SPKI, or `None` unless
-/// `der` is exactly the canonical encoding.
-pub fn ml_dsa_65_public_key_from_spki(der: &[u8]) -> Option<&[u8; ML_DSA_65_PUBLIC_KEY_BYTES]> {
-    der.strip_prefix(&SPKI_PREFIX)?.try_into().ok()
+/// As [`PKCS8_SEED_PREFIX_65`], with `id-ml-dsa-87`.
+const PKCS8_SEED_PREFIX_87: [u8; 22] = [
+    0x30, 0x34, // SEQUENCE, 52 bytes
+    0x02, 0x01, 0x00, // version v1
+    0x30, 0x0b, // AlgorithmIdentifier
+    0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x13, // id-ml-dsa-87
+    0x04, 0x22, // privateKey OCTET STRING, 34 bytes
+    0x80, 0x20, // seed [0] IMPLICIT OCTET STRING, 32 bytes
+];
+
+/// The raw public key inside an ML-DSA SPKI, or `None` unless `der` is
+/// exactly the canonical encoding for `set`.
+pub fn public_key_from_spki(set: MlDsaParameterSet, der: &[u8]) -> Option<&[u8]> {
+    let raw = der.strip_prefix(set.spki_prefix())?;
+    (raw.len() == set.public_key_len()).then_some(raw)
 }
 
-/// Encode a raw ML-DSA-65 public key as DER `SubjectPublicKeyInfo`.
-pub fn ml_dsa_65_spki(public_key: &[u8; ML_DSA_65_PUBLIC_KEY_BYTES]) -> Vec<u8> {
-    let mut der = Vec::with_capacity(SPKI_PREFIX.len() + ML_DSA_65_PUBLIC_KEY_BYTES);
-    der.extend_from_slice(&SPKI_PREFIX);
-    der.extend_from_slice(public_key);
-    der
+/// Encode a raw ML-DSA public key as DER `SubjectPublicKeyInfo`, or `None`
+/// if `public_key` is not [`MlDsaParameterSet::public_key_len`] bytes.
+pub fn spki(set: MlDsaParameterSet, public_key: &[u8]) -> Option<Vec<u8>> {
+    if public_key.len() != set.public_key_len() {
+        return None;
+    }
+    Some([set.spki_prefix().as_slice(), public_key].concat())
 }
 
-/// The 32-byte seed inside an ML-DSA-65 PKCS#8 key, or `None` unless `der`
-/// is exactly the canonical seed-only encoding.
-pub fn ml_dsa_65_seed_from_pkcs8(der: &[u8]) -> Option<Zeroizing<[u8; ML_DSA_SEED_BYTES]>> {
-    let seed: &[u8; ML_DSA_SEED_BYTES] = der.strip_prefix(&PKCS8_SEED_PREFIX)?.try_into().ok()?;
+/// The 32-byte seed inside an ML-DSA PKCS#8 key, or `None` unless `der` is
+/// exactly the canonical seed-only encoding for `set`.
+pub fn seed_from_pkcs8(
+    set: MlDsaParameterSet,
+    der: &[u8],
+) -> Option<Zeroizing<[u8; ML_DSA_SEED_BYTES]>> {
+    let seed: &[u8; ML_DSA_SEED_BYTES] = der.strip_prefix(set.pkcs8_prefix())?.try_into().ok()?;
     Some(Zeroizing::new(*seed))
 }
 
-/// Encode an ML-DSA-65 seed as DER PKCS#8 (seed-only form).
-pub fn ml_dsa_65_pkcs8(seed: &[u8; ML_DSA_SEED_BYTES]) -> Zeroizing<Vec<u8>> {
-    let mut der = Zeroizing::new(Vec::with_capacity(
-        PKCS8_SEED_PREFIX.len() + ML_DSA_SEED_BYTES,
-    ));
-    der.extend_from_slice(&PKCS8_SEED_PREFIX);
+/// Encode an ML-DSA seed as DER PKCS#8 (seed-only form).
+pub fn pkcs8(set: MlDsaParameterSet, seed: &[u8; ML_DSA_SEED_BYTES]) -> Zeroizing<Vec<u8>> {
+    let prefix = set.pkcs8_prefix();
+    let mut der = Zeroizing::new(Vec::with_capacity(prefix.len() + ML_DSA_SEED_BYTES));
+    der.extend_from_slice(prefix);
     der.extend_from_slice(seed);
     der
 }
 
-/// ML-DSA-65 signer/verifier (COSE alg [`ALG_ML_DSA_65`]).
-///
-/// Keys live in [`CryptoProvider`] handles, parsed once at construction;
-/// see [`super::Es256Algorithm`] for the zeroization contract. Signature
-/// and key lengths are enforced here, for every provider.
-pub struct MlDsa65Algorithm {
+/// Shared policy layer behind [`MlDsa65Algorithm`] and [`MlDsa87Algorithm`].
+struct MlDsaKey {
+    set: MlDsaParameterSet,
     signer: Option<Box<dyn SigningKeyHandle>>,
     verifier: Box<dyn VerifyingKeyHandle>,
-    public_key: Box<[u8; ML_DSA_65_PUBLIC_KEY_BYTES]>,
+    public_key: Box<[u8]>,
     provider: &'static dyn CryptoProvider,
 }
 
-impl zeroize::ZeroizeOnDrop for MlDsa65Algorithm {}
-
-impl MlDsa65Algorithm {
-    /// Generate a fresh random ML-DSA-65 key pair.
-    pub fn new_with_key_pair() -> Result<Self, CatError> {
-        Self::generate_with_provider(default_provider())
-    }
-
-    /// Generate a fresh random ML-DSA-65 key pair inside `provider`.
-    pub fn generate_with_provider(provider: &'static dyn CryptoProvider) -> Result<Self, CatError> {
+impl MlDsaKey {
+    fn generate(
+        set: MlDsaParameterSet,
+        provider: &'static dyn CryptoProvider,
+    ) -> Result<Self, CatError> {
         Self::from_signer(
+            set,
             provider,
-            provider.generate_signing_key(SignatureAlgorithm::MlDsa65)?,
+            provider.generate_signing_key(set.signature_algorithm())?,
         )
     }
 
-    /// Build a verify-only algorithm from a raw 1952-byte public key (the
-    /// COSE AKP `pub` parameter, RFC 9964).
-    pub fn from_public_key_bytes(public_key: &[u8]) -> Result<Self, CatError> {
-        let raw: &[u8; ML_DSA_65_PUBLIC_KEY_BYTES] = public_key.try_into().map_err(|_| {
+    fn from_public_key_bytes(set: MlDsaParameterSet, public_key: &[u8]) -> Result<Self, CatError> {
+        let der = spki(set, public_key).ok_or_else(|| {
             CatError::KeyOperationFailed(format!(
-                "ML-DSA-65 public key must be {ML_DSA_65_PUBLIC_KEY_BYTES} bytes, got {}",
+                "{} public key must be {} bytes, got {}",
+                set.name(),
+                set.public_key_len(),
                 public_key.len()
             ))
         })?;
-        Self::from_public_key_der(&ml_dsa_65_spki(raw))
+        Self::from_public_key_der(set, &der, default_provider())
     }
 
-    /// Build a verify-only algorithm from a PEM-encoded SPKI public key.
-    pub fn from_public_key_pem(pem: &str) -> Result<Self, CatError> {
-        Self::from_public_key_der(decode_public_pem(pem)?.as_bytes())
-    }
-
-    /// Build a verify-only algorithm from a DER-encoded SPKI public key.
-    pub fn from_public_key_der(der: &[u8]) -> Result<Self, CatError> {
-        Self::from_public_key_der_with_provider(der, default_provider())
-    }
-
-    /// Build a verify-only algorithm from a DER SPKI public key, bound to
-    /// `provider`.
-    pub fn from_public_key_der_with_provider(
+    fn from_public_key_der(
+        set: MlDsaParameterSet,
         der: &[u8],
         provider: &'static dyn CryptoProvider,
     ) -> Result<Self, CatError> {
         // Policy first: only the canonical encoding reaches a backend.
-        let public_key = ml_dsa_65_public_key_from_spki(der).ok_or_else(|| {
-            CatError::KeyOperationFailed("invalid ML-DSA-65 public key".to_string())
+        let public_key = public_key_from_spki(set, der).ok_or_else(|| {
+            CatError::KeyOperationFailed(format!("invalid {} public key", set.name()))
         })?;
-        let verifier = provider.verifying_key_from_spki_der(SignatureAlgorithm::MlDsa65, der)?;
-        require_algorithm(verifier.algorithm(), SignatureAlgorithm::MlDsa65)?;
+        let verifier = provider.verifying_key_from_spki_der(set.signature_algorithm(), der)?;
+        require_algorithm(verifier.algorithm(), set.signature_algorithm())?;
         Ok(Self {
+            set,
             signer: None,
             verifier,
-            public_key: Box::new(*public_key),
+            public_key: public_key.into(),
             provider,
         })
     }
 
-    /// Load a PEM-encoded PKCS#8 (seed form) private key.
-    pub fn from_private_key_pem(pem: &str) -> Result<Self, CatError> {
-        Self::from_private_key_der(decode_private_pem(pem)?.as_bytes())
-    }
-
-    /// Load a DER-encoded PKCS#8 (seed form) private key.
-    pub fn from_private_key_der(der: &[u8]) -> Result<Self, CatError> {
-        Self::from_private_key_der_with_provider(der, default_provider())
-    }
-
-    /// Load a DER PKCS#8 (seed form) private key into `provider`.
-    pub fn from_private_key_der_with_provider(
+    fn from_private_key_der(
+        set: MlDsaParameterSet,
         der: &[u8],
         provider: &'static dyn CryptoProvider,
     ) -> Result<Self, CatError> {
         Self::from_signer(
+            set,
             provider,
-            provider.signing_key_from_pkcs8_der(SignatureAlgorithm::MlDsa65, der)?,
+            provider.signing_key_from_pkcs8_der(set.signature_algorithm(), der)?,
         )
     }
 
     fn from_signer(
+        set: MlDsaParameterSet,
         provider: &'static dyn CryptoProvider,
         signer: Box<dyn SigningKeyHandle>,
     ) -> Result<Self, CatError> {
-        require_algorithm(signer.algorithm(), SignatureAlgorithm::MlDsa65)?;
+        require_algorithm(signer.algorithm(), set.signature_algorithm())?;
         let spki = signer.public_key_spki_der()?;
-        let mut alg = Self::from_public_key_der_with_provider(&spki, provider)?;
-        alg.signer = Some(signer);
-        Ok(alg)
+        let mut key = Self::from_public_key_der(set, &spki, provider)?;
+        key.signer = Some(signer);
+        Ok(key)
     }
 
-    /// The raw 1952-byte public key (the COSE AKP `pub` parameter).
-    pub fn public_key_bytes(&self) -> &[u8; ML_DSA_65_PUBLIC_KEY_BYTES] {
-        &self.public_key
-    }
-
-    /// The public key as DER `SubjectPublicKeyInfo`.
-    pub fn public_key_der(&self) -> Vec<u8> {
-        ml_dsa_65_spki(&self.public_key)
-    }
-
-    /// Name of the provider this key is bound to.
-    pub fn provider_name(&self) -> &'static str {
-        self.provider.name()
-    }
-}
-
-impl CryptographicAlgorithm for MlDsa65Algorithm {
     fn sign(&self, data: &[u8]) -> Result<Vec<u8>, CatError> {
         let signer = self
             .signer
             .as_ref()
             .ok_or_else(|| CatError::KeyOperationFailed("No signing key available".to_string()))?;
         let sig = signer.sign(data)?;
-        if sig.len() != ML_DSA_65_SIGNATURE_BYTES {
+        if sig.len() != self.set.signature_len() {
             return Err(CatError::KeyOperationFailed(format!(
-                "provider '{}' produced a {}-byte ML-DSA-65 signature",
+                "provider '{}' produced a {}-byte {} signature",
                 self.provider.name(),
-                sig.len()
+                sig.len(),
+                self.set.name()
             )));
         }
         Ok(sig)
     }
 
     fn verify(&self, data: &[u8], signature: &[u8]) -> Result<(), CatError> {
-        if signature.len() != ML_DSA_65_SIGNATURE_BYTES {
+        if signature.len() != self.set.signature_len() {
             return Err(CatError::SignatureVerificationFailed);
         }
         self.verifier.verify(data, signature)
     }
 
-    fn algorithm_id(&self) -> i64 {
-        ALG_ML_DSA_65
+    fn public_key_der(&self) -> Vec<u8> {
+        [self.set.spki_prefix().as_slice(), &self.public_key].concat()
     }
 }
+
+macro_rules! ml_dsa_algorithm {
+    ($ty:ident, $set:expr, $name:literal, $alg:ident) => {
+        #[doc = concat!($name, " signer/verifier (COSE alg [`", stringify!($alg), "`]).")]
+        ///
+        /// Keys live in [`CryptoProvider`] handles, parsed once at
+        /// construction; see [`super::Es256Algorithm`] for the zeroization
+        /// contract. Signature and key lengths are enforced here, for every
+        /// provider.
+        pub struct $ty(MlDsaKey);
+
+        impl zeroize::ZeroizeOnDrop for $ty {}
+
+        impl $ty {
+            /// The parameter set this type implements.
+            pub const PARAMETER_SET: MlDsaParameterSet = $set;
+
+            #[doc = concat!("Generate a fresh random ", $name, " key pair.")]
+            pub fn new_with_key_pair() -> Result<Self, CatError> {
+                Self::generate_with_provider(default_provider())
+            }
+
+            #[doc = concat!("Generate a fresh random ", $name, " key pair inside `provider`.")]
+            pub fn generate_with_provider(
+                provider: &'static dyn CryptoProvider,
+            ) -> Result<Self, CatError> {
+                MlDsaKey::generate($set, provider).map(Self)
+            }
+
+            /// Build a verify-only algorithm from a raw public key (the COSE
+            /// AKP `pub` parameter, RFC 9964).
+            pub fn from_public_key_bytes(public_key: &[u8]) -> Result<Self, CatError> {
+                MlDsaKey::from_public_key_bytes($set, public_key).map(Self)
+            }
+
+            /// Build a verify-only algorithm from a PEM-encoded SPKI public key.
+            pub fn from_public_key_pem(pem: &str) -> Result<Self, CatError> {
+                Self::from_public_key_der(decode_public_pem(pem)?.as_bytes())
+            }
+
+            /// Build a verify-only algorithm from a DER-encoded SPKI public key.
+            pub fn from_public_key_der(der: &[u8]) -> Result<Self, CatError> {
+                Self::from_public_key_der_with_provider(der, default_provider())
+            }
+
+            /// Build a verify-only algorithm from a DER SPKI public key,
+            /// bound to `provider`.
+            pub fn from_public_key_der_with_provider(
+                der: &[u8],
+                provider: &'static dyn CryptoProvider,
+            ) -> Result<Self, CatError> {
+                MlDsaKey::from_public_key_der($set, der, provider).map(Self)
+            }
+
+            /// Load a PEM-encoded PKCS#8 (seed form) private key.
+            pub fn from_private_key_pem(pem: &str) -> Result<Self, CatError> {
+                Self::from_private_key_der(decode_private_pem(pem)?.as_bytes())
+            }
+
+            /// Load a DER-encoded PKCS#8 (seed form) private key.
+            pub fn from_private_key_der(der: &[u8]) -> Result<Self, CatError> {
+                Self::from_private_key_der_with_provider(der, default_provider())
+            }
+
+            /// Load a DER PKCS#8 (seed form) private key into `provider`.
+            pub fn from_private_key_der_with_provider(
+                der: &[u8],
+                provider: &'static dyn CryptoProvider,
+            ) -> Result<Self, CatError> {
+                MlDsaKey::from_private_key_der($set, der, provider).map(Self)
+            }
+
+            /// The raw public key (the COSE AKP `pub` parameter).
+            pub fn public_key_bytes(&self) -> &[u8] {
+                &self.0.public_key
+            }
+
+            /// The public key as DER `SubjectPublicKeyInfo`.
+            pub fn public_key_der(&self) -> Vec<u8> {
+                self.0.public_key_der()
+            }
+
+            /// Name of the provider this key is bound to.
+            pub fn provider_name(&self) -> &'static str {
+                self.0.provider.name()
+            }
+        }
+
+        impl CryptographicAlgorithm for $ty {
+            fn sign(&self, data: &[u8]) -> Result<Vec<u8>, CatError> {
+                self.0.sign(data)
+            }
+
+            fn verify(&self, data: &[u8], signature: &[u8]) -> Result<(), CatError> {
+                self.0.verify(data, signature)
+            }
+
+            fn algorithm_id(&self) -> i64 {
+                $alg
+            }
+        }
+    };
+}
+
+ml_dsa_algorithm!(
+    MlDsa65Algorithm,
+    MlDsaParameterSet::MlDsa65,
+    "ML-DSA-65",
+    ALG_ML_DSA_65
+);
+ml_dsa_algorithm!(
+    MlDsa87Algorithm,
+    MlDsaParameterSet::MlDsa87,
+    "ML-DSA-87",
+    ALG_ML_DSA_87
+);
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::crypto::provider::is_single_der_sequence;
+
+    const SETS: [MlDsaParameterSet; 2] = [MlDsaParameterSet::MlDsa65, MlDsaParameterSet::MlDsa87];
 
     #[test]
     fn spki_round_trip_and_strictness() {
-        let pk = [7u8; ML_DSA_65_PUBLIC_KEY_BYTES];
-        let der = ml_dsa_65_spki(&pk);
-        assert_eq!(der.len(), 1974);
-        assert!(super::super::provider::is_single_der_sequence(&der));
-        assert_eq!(ml_dsa_65_public_key_from_spki(&der), Some(&pk));
+        for set in SETS {
+            let pk = vec![7u8; set.public_key_len()];
+            let der = spki(set, &pk).unwrap();
+            assert_eq!(der.len(), 22 + set.public_key_len());
+            assert!(is_single_der_sequence(&der), "{set:?}");
+            assert_eq!(public_key_from_spki(set, &der), Some(pk.as_slice()));
+            assert!(spki(set, &pk[1..]).is_none());
 
-        let mut trailing = der.clone();
-        trailing.push(0);
-        assert!(ml_dsa_65_public_key_from_spki(&trailing).is_none());
-        assert!(ml_dsa_65_public_key_from_spki(&der[..der.len() - 1]).is_none());
+            let mut trailing = der.clone();
+            trailing.push(0);
+            assert!(public_key_from_spki(set, &trailing).is_none());
+            assert!(public_key_from_spki(set, &der[..der.len() - 1]).is_none());
 
-        // ML-DSA-44 OID (…3.17) with an ML-DSA-65-sized key.
-        let mut wrong_oid = der;
-        wrong_oid[16] = 0x11;
-        assert!(ml_dsa_65_public_key_from_spki(&wrong_oid).is_none());
+            // The other parameter set's OID never parses as this one.
+            for other in SETS.into_iter().filter(|o| *o != set) {
+                assert!(public_key_from_spki(other, &der).is_none());
+            }
+        }
     }
 
     #[test]
     fn pkcs8_round_trip_and_strictness() {
-        let seed = [9u8; ML_DSA_SEED_BYTES];
-        let der = ml_dsa_65_pkcs8(&seed);
-        assert_eq!(der.len(), 54);
-        assert!(super::super::provider::is_single_der_sequence(&der));
-        assert_eq!(*ml_dsa_65_seed_from_pkcs8(&der).unwrap(), seed);
+        for set in SETS {
+            let seed = [9u8; ML_DSA_SEED_BYTES];
+            let der = pkcs8(set, &seed);
+            assert_eq!(der.len(), 54);
+            assert!(is_single_der_sequence(&der));
+            assert_eq!(*seed_from_pkcs8(set, &der).unwrap(), seed);
 
-        let mut trailing = der.to_vec();
-        trailing.push(0);
-        assert!(ml_dsa_65_seed_from_pkcs8(&trailing).is_none());
-        // PKCS#8 v2 (OneAsymmetricKey with version 1) is not the seed form.
-        let mut v2 = der.to_vec();
-        v2[4] = 0x01;
-        assert!(ml_dsa_65_seed_from_pkcs8(&v2).is_none());
-        // `expandedKey` (bare OCTET STRING) instead of `seed [0]`.
-        let mut expanded = der.to_vec();
-        expanded[20] = 0x04;
-        assert!(ml_dsa_65_seed_from_pkcs8(&expanded).is_none());
+            let mut trailing = der.to_vec();
+            trailing.push(0);
+            assert!(seed_from_pkcs8(set, &trailing).is_none());
+            // PKCS#8 v2 (OneAsymmetricKey with version 1) is not the seed form.
+            let mut v2 = der.to_vec();
+            v2[4] = 0x01;
+            assert!(seed_from_pkcs8(set, &v2).is_none());
+            // `expandedKey` (bare OCTET STRING) instead of `seed [0]`.
+            let mut expanded = der.to_vec();
+            expanded[20] = 0x04;
+            assert!(seed_from_pkcs8(set, &expanded).is_none());
+            for other in SETS.into_iter().filter(|o| *o != set) {
+                assert!(seed_from_pkcs8(other, &der).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn parameter_set_mapping_is_consistent() {
+        for set in SETS {
+            assert_eq!(
+                MlDsaParameterSet::from_signature_algorithm(set.signature_algorithm()),
+                Some(set)
+            );
+            assert_eq!(set.signature_algorithm().cose_id(), set.cose_id());
+        }
+        assert_eq!(
+            MlDsaParameterSet::from_signature_algorithm(SignatureAlgorithm::Es256),
+            None
+        );
     }
 }

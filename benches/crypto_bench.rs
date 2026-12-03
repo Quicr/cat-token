@@ -208,6 +208,19 @@ fn bench_crypto_comparison(c: &mut Criterion) {
                     .unwrap()
             })
         });
+
+        let mldsa87 = cat_token::crypto::MlDsa87Algorithm::new_with_key_pair().unwrap();
+        let mldsa87_sig = mldsa87.sign(test_data).unwrap();
+        group.bench_function("mldsa87_sign", |b| {
+            b.iter(|| black_box(mldsa87.sign(test_data).unwrap()))
+        });
+        group.bench_function("mldsa87_verify", |b| {
+            b.iter(|| {
+                mldsa87
+                    .verify(black_box(test_data), black_box(&mldsa87_sig))
+                    .unwrap()
+            })
+        });
     }
 
     group.finish();

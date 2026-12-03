@@ -35,8 +35,9 @@
 //!
 //! ## Post-quantum signatures
 //!
-//! The `pqc` feature adds ML-DSA-65 (FIPS 204, COSE alg -49 per RFC 9964)
-//! token signatures through `crypto::MlDsa65Algorithm`, on both providers.
+//! The `pqc` feature adds ML-DSA-65 and ML-DSA-87 (FIPS 204, COSE algs -49
+//! and -50 per RFC 9964) token signatures through `crypto::MlDsa65Algorithm`
+//! and `crypto::MlDsa87Algorithm`, on both providers.
 //! It is opt-in and outside the CTA-5007-B algorithm set; see
 //! `docs/PQC.md` for the IETF/NSA guidance and what is in scope.
 

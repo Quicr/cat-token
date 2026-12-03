@@ -183,8 +183,9 @@ tokio = ["async", "dep:tokio"]
 # RustCrypto provider stays compiled for explicit use; see
 # docs/CRYPTO-PROVIDERS.md.
 boringssl = ["dep:boring", "dep:boring-sys"]
-# ML-DSA-65 (FIPS 204, COSE alg -49 per RFC 9964) post-quantum token
-# signatures via `MlDsa65Algorithm`, on both providers. Opt-in: not part
+# ML-DSA-65 / ML-DSA-87 (FIPS 204, COSE algs -49 / -50 per RFC 9964)
+# post-quantum token signatures via `MlDsa65Algorithm` / `MlDsa87Algorithm`
+# (ML-DSA-87 is the CNSA 2.0 parameter set), on both providers. Opt-in: not part
 # of the CTA-5007-B / CAT-4-MOQT algorithm set. See
 # docs/CRYPTO-PROVIDERS.md.
 pqc = ["dep:ml-dsa", "boring?/mldsa"]
