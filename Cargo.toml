@@ -49,6 +49,14 @@ sfv = "0.9"
 # https://github.com/cloudflare/boring). Builds the vendored BoringSSL
 # sources, so it needs cmake and a C/C++ toolchain at build time.
 boring = { version = "5.6", optional = true }
+# Raw BoringSSL bindings, used only for the ML-DSA private key so the
+# expanded key can be wiped on drop (`boring::mldsa` wipes only the seed).
+# Same crate `boring` already builds; adds no compilation.
+boring-sys = { version = "5.6.1", optional = true, default-features = false }
+
+# Optional ML-DSA (FIPS 204) post-quantum signatures for the RustCrypto
+# provider. `zeroize` wipes the seed and expanded key on drop.
+ml-dsa = { version = "0.1.2", optional = true, default-features = false, features = ["alloc", "zeroize"] }
 
 # Optional qp-trie dependency
 qp-trie = { version = "0.8", optional = true }
@@ -174,7 +182,12 @@ tokio = ["async", "dep:tokio"]
 # RNG) through BoringSSL and make it the built-in default provider. The
 # RustCrypto provider stays compiled for explicit use; see
 # docs/CRYPTO-PROVIDERS.md.
-boringssl = ["dep:boring"]
+boringssl = ["dep:boring", "dep:boring-sys"]
+# ML-DSA-65 (FIPS 204, COSE alg -49 per RFC 9964) post-quantum token
+# signatures via `MlDsa65Algorithm`, on both providers. Opt-in: not part
+# of the CTA-5007-B / CAT-4-MOQT algorithm set. See
+# docs/CRYPTO-PROVIDERS.md.
+pqc = ["dep:ml-dsa", "boring?/mldsa"]
 
 # docs.rs renders with every feature enabled so the async / tokio / moqt
 # surface is visible in the published documentation.

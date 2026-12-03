@@ -27,6 +27,7 @@ cargo add cat-token
 - DPoP (Demonstrating Proof-of-Possession) — CWT profile (draft-nandakumar-moq-generic-dpop-proof-00) and RFC 9449 JWT compact form
 - Cryptographic algorithms: HMAC-SHA256, ES256, PS256
 - Pluggable crypto backend: RustCrypto (default) or BoringSSL (`boringssl` feature); new libraries plug in via the `CryptoProvider` trait (see [docs/CRYPTO-PROVIDERS.md](docs/CRYPTO-PROVIDERS.md))
+- Opt-in post-quantum signatures: ML-DSA-65 (RFC 9964) with the `pqc` feature; IETF/NSA guidance and scope in [docs/PQC.md](docs/PQC.md)
 - COSE_Encrypt0 encryption (AES-128-GCM, AES-256-GCM)
 - URI and header matching with exact, prefix, suffix, contains, regex (POSIX ERE), SHA-256, and SHA-512/256 match types
 - Geographic claims: coordinates (catgeocoord), geohash, altitude, ISO 3166 region codes
@@ -62,6 +63,7 @@ cargo build --release --features boringssl
 | `async` | No | Async JTI store / replay guard / validator surface |
 | `tokio` | No | `authorize_offloaded` via `tokio::task::spawn_blocking` |
 | `boringssl` | No | BoringSSL ([cloudflare/boring](https://github.com/cloudflare/boring)) as the default crypto provider |
+| `pqc` | No | ML-DSA-65 (FIPS 204, COSE alg -49) post-quantum token signatures via `MlDsa65Algorithm`, on RustCrypto and BoringSSL. See [docs/PQC.md](docs/PQC.md) |
 
 For generic CAT tokens without MOQT, disable the `moqt` feature. See [`examples/generic_cat.rs`](examples/generic_cat.rs) for usage.
 

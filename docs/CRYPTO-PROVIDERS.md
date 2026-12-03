@@ -7,6 +7,11 @@ supplies the primitives. Supporting a new crypto library means
 implementing one trait and two key-handle traits. Nothing else in the
 crate changes.
 
+With the `pqc` feature, both shipped providers also implement
+**ML-DSA-65** (FIPS 204) post-quantum token signatures. See
+[§9](#9-post-quantum-signatures-ml-dsa-65), and [PQC.md](PQC.md) for
+IETF/NSA guidance and scope.
+
 | Provider | Feature | Library | Status |
 |---|---|---|---|
 | `RustCryptoProvider` | always compiled | `p256`, `rsa`, `sha2`, `hmac`, `aes-gcm`, `getrandom` | default |
@@ -45,6 +50,7 @@ The source is under `src/crypto/`:
 | `rustcrypto.rs` | `RustCryptoProvider` and its `RUST_CRYPTO` static |
 | `boringssl.rs` | `BoringSslProvider` and its `BORINGSSL` static (`boringssl` feature only) |
 | `conformance.rs` | The public conformance suite every provider must pass |
+| `mldsa.rs` | `MlDsa65Algorithm` (policy layer) and the canonical RFC 9881 key encoders/parsers (`pqc` feature only) |
 | `mod.rs` | `Es256Algorithm`, `Ps256Algorithm` and `HmacSha256Algorithm` (the policy layer), plus COSE helpers |
 
 ### Policy vs. mechanism
@@ -56,6 +62,7 @@ cannot weaken them:
 |---|---|
 | ES256 signature is exactly 64 bytes (`r ‖ s`), else `SignatureVerificationFailed` | `Es256Algorithm::verify` |
 | PS256 signature length equals the modulus length | `Ps256Algorithm::verify` |
+| ML-DSA-65 signature is exactly 3309 bytes and the public key exactly 1952; only the canonical SPKI is handed to a provider | `MlDsa65Algorithm` |
 | RSA modulus is 2048–4096 bits (`MIN_RSA_KEY_SIZE..=MAX_RSA_KEY_SIZE`), for verify *and* signing keys | `Ps256Algorithm::from_*` |
 | HMAC tag is exactly 32 bytes and compared in constant time; the expected tag is zeroized | `HmacSha256Algorithm::verify` |
 | Provider-returned key handles carry the requested algorithm | `require_algorithm` |
@@ -195,6 +202,11 @@ identical output, with 30/30 draft vectors matching, with and without
 `--features boringssl`.
 
 PS256 is randomised (PSS salt) on both.
+
+ML-DSA-65 mirrors ES256: RustCrypto uses the FIPS 204 deterministic
+variant, and BoringSSL signs hedged (`rnd` drawn fresh per signature).
+Both verify the other's output, and `tests/test_crypto_pqc.rs` pins the
+RustCrypto signature bytes.
 
 ---
 
@@ -336,6 +348,7 @@ become a default.
 | `fill_random` fails rather than returning weak bytes | `catpor` and nonces fail closed on error |
 | `aead_open` releases no plaintext unless the tag verifies | Standard AEAD contract; wipe scratch buffers on failure |
 | Digests must not panic | Called on attacker-controlled input |
+| With `pqc`: ML-DSA-65 is pure mode with an **empty context**; keys are parsed with the crate's `crypto::mldsa` helpers, not the library's own DER code | RFC 9964 fixes the context; one shared parser means every provider accepts the same bytes |
 
 ### 7.3 Library-specific notes
 
@@ -391,9 +404,16 @@ fn mbedtls_conforms() {
 - **Key confusion:** P-384, Ed25519 and RSA keys presented as ES256, EC
   keys presented as PS256, garbage and truncated DER, and trailing
   bytes.
+- **ML-DSA-65 (`pqc`):** the RFC 9881 example seed `00 01 .. 1f` must
+  expand to the published LAMPS example public key; sign/verify round
+  trips; bit flips in each signature component (`c~`, `z`, hint); wrong
+  length, all-zero, empty and wrong-key signatures; ML-DSA keys
+  presented as ES256/PS256 and the reverse; trailing and truncated SPKI
+  and PKCS#8.
 
-`check_interop` signs on each side and verifies on the other, for ES256
-and PS256 in both directions, and cross-checks AEAD and HMAC.
+`check_interop` signs on each side and verifies on the other, for ES256,
+PS256 (and ML-DSA-65 with `pqc`) in both directions, and cross-checks
+AEAD and HMAC.
 
 To add a provider to the repository's own matrix, push it into the
 `providers()` helpers in `tests/test_crypto_providers.rs` and
@@ -419,6 +439,7 @@ should install the library's build dependencies, then run
 | `tests/test_crypto_providers.rs` | Conformance and interop for every compiled provider; default-provider resolution and freezing; per-key binding; ES256/PS256/HMAC policy (lengths, RSA bounds, mismatched pairs, PEM labels, verify-only keys); DER framing |
 | `tests/test_crypto_provider_e2e.rs` | Issuer → relay flows across every provider pair (§7.4) and COSE_Encrypt0 |
 | `tests/test_crypto_provider_install.rs` | Installs a counting provider and drives the public API end to end. Asserts that every primitive (both digests, HMAC, RNG, key generation and import, sign, verify, AEAD seal and open) reaches the installed provider, so no code path bypasses it |
+| `tests/test_crypto_pqc.rs` | `pqc` only: RFC 9881 example key on every provider, pinned deterministic RustCrypto signature verified by every provider, ML-DSA-65 issuer → relay flows across provider pairs with bit-flip tampering, wrong key, ML-DSA↔ES256 confusion, `AdmissionPolicy` allow-listing, resolver flow, length/encoding/PEM-label policy |
 | `tests/test_vectors.rs` | Published vectors reproduce byte for byte (pinned to RustCrypto); default-provider ES256 output verifies under the vector key |
 
 Run the full matrix locally:
@@ -426,5 +447,146 @@ Run the full matrix locally:
 ```sh
 cargo test                       # RustCrypto default
 cargo test --features boringssl  # BoringSSL default, RustCrypto also exercised
+cargo test --features pqc                 # + ML-DSA-65 on RustCrypto
+cargo test --features pqc,boringssl       # + ML-DSA-65 on BoringSSL, cross-provider
 cargo test --all-features
 ```
+
+---
+
+## 9. Post-quantum signatures (ML-DSA-65)
+
+The `pqc` feature adds `MlDsa65Algorithm`, which signs CWTs with
+**ML-DSA-65** (FIPS 204) as COSE algorithm **-49**
+(`ALG_ML_DSA_65`, RFC 9964). Pure mode, empty context string. It plugs
+into the same pipeline as ES256: `encode_token`, `Decoder`,
+`KeyResolver` and `AdmissionPolicy` all work unchanged.
+
+```toml
+cat-token = { version = "0.3", features = ["pqc"] }               # RustCrypto ML-DSA
+cat-token = { version = "0.3", features = ["pqc", "boringssl"] }  # BoringSSL ML-DSA
+```
+
+```rust
+use cat_token::crypto::MlDsa65Algorithm;
+use cat_token::*;
+
+let issuer = MlDsa65Algorithm::from_private_key_pem(&pem)?;     // seed-form PKCS#8
+let relay  = MlDsa65Algorithm::from_public_key_der(&spki_der)?; // or from_public_key_bytes
+let wire   = encode_token(&token, &issuer)?;
+let ok     = Decoder::with_algorithm(&relay).decode(&wire)?;
+```
+
+### Why ML-DSA-65, and why opt-in
+
+This follows the IETF guidance as of December 2026:
+
+- RFC 9964 (ML-DSA for JOSE and COSE) is published. ML-DSA-65 (NIST category 3) is
+  the parameter set the `ml-dsa` crate recommends as the best
+  security/size balance. CNSA 2.0 requires ML-DSA-87; see `docs/PQC.md`.
+- SLH-DSA (draft-ietf-cose-sphincs-plus) isn't implemented. Its
+  signatures are 7.8–17 KB, too large for tokens carried in headers or
+  MoQT setup parameters.
+- PQ/T hybrid composites (draft-ietf-jose-pq-composite-sigs, e.g.
+  ML-DSA-65-ES256) are still a working-group draft. They will fit the
+  same `CryptographicAlgorithm` shape (one alg ID, one `COSE_Sign1`
+  signature) once the draft is stable.
+- PQUIP prioritises key exchange ("harvest now, decrypt later") over
+  signatures. cat-token has no key exchange (`COSE_Encrypt0` uses a
+  pre-shared AES key, and AES-256 is already quantum-safe), and tokens
+  are short-lived. Signatures matter most for long-lived issuer keys.
+
+ML-DSA is **not** in the CTA-5007-B / CAT-4-MOQT algorithm set, so it
+is behind a feature flag and is never accepted implicitly. A relay only
+accepts `-49` when it is configured with an `MlDsa65Algorithm` key.
+Pin the accepted set with `AdmissionPolicy::with_allowed_algorithms`
+during migration. DPoP proofs stay ES256/PS256; JWK/COSE_Key AKP
+encoding isn't implemented yet.
+
+### Sizes
+
+| | ES256 | ML-DSA-65 |
+|---|---:|---:|
+| Public key | 65 B (SEC1) | 1952 B |
+| Signature | 64 B | 3309 B |
+| Typical publisher token | ~250 B | ~3.5 KB |
+
+### Performance
+
+`cargo bench --bench crypto_bench --features pqc[,boringssl]`, macOS
+arm64, release build, 64-byte message:
+
+| | RustCrypto | BoringSSL |
+|---|---:|---:|
+| ES256 sign | 102 µs | 10.8 µs |
+| ES256 verify | 175 µs | 27.0 µs |
+| ML-DSA-65 sign | 215 µs | 142 µs |
+| ML-DSA-65 verify | 53.0 µs | 32.2 µs |
+
+Verification, the relay hot path, is faster with ML-DSA-65 than with
+ES256 on RustCrypto (3.3×) and close to it on BoringSSL. Signing costs
+about 2× ES256 on RustCrypto and about 13× on BoringSSL, which only
+issuers pay.
+
+The default `MAX_TOKEN_SIZE` / `AdmissionPolicy` cap is 16 KiB, so
+ML-DSA-65 tokens are accepted as is. Check intermediate limits (HTTP
+header sizes, MoQT parameter lengths) on the path to your relay.
+
+### Key encodings
+
+Keys use the RFC 9881 encodings, and `crypto::mldsa` accepts exactly one
+byte string for each:
+
+- **Public:** SPKI, OID `id-ml-dsa-65` (2.16.840.1.101.3.4.3.18), no
+  parameters, 1974 bytes total. `from_public_key_bytes` takes the raw
+  1952-byte key (the COSE AKP `pub` value) and wraps it.
+- **Private:** PKCS#8 v1 with the 32-byte `seed [0]` choice, 54 bytes
+  total. The `expandedKey` and `both` forms are rejected. The seed is
+  the RFC 9881 recommended format and the only one that can't encode an
+  inconsistent key.
+
+Both providers parse keys with these helpers, not with their library's
+own DER code, so acceptance is byte-for-byte identical across backends.
+A new provider should do the same.
+
+### Provider implementations
+
+| | RustCrypto | BoringSSL |
+|---|---|---|
+| Library | RustCrypto `ml-dsa` 0.1.2 (pure Rust, `zeroize` on) | BoringSSL `MLDSA65_*` |
+| Signing | Deterministic (FIPS 204 Alg. 2, `rnd = 0`) | Hedged (fresh `rnd`) |
+| Private key wipe | `ml-dsa` zeroizes seed and expanded key | Whole `MLDSA65_private_key` struct is `OPENSSL_cleanse`d on drop |
+| Public key / verify | `ml_dsa::VerifyingKey` | `boring::mldsa::MlDsaPublicKey` |
+
+**Why the BoringSSL private key uses raw `boring-sys`.** `boring`
+5.6.1's `mldsa::MlDsaPrivateKey` cleanses only the 32-byte seed in its
+`Drop`. The ~24 KiB expanded key (`s1`, `s2`, `t0`, `K`) is freed
+without being wiped. The provider therefore drives
+`MLDSA65_private_key_from_seed` / `MLDSA65_sign` through `boring-sys`
+(already in the build, no extra compilation) and wipes the whole struct
+itself. This is the only `unsafe` in the provider. Each call is
+annotated, and the conformance KAT plus the interop suite cover it. If
+upstream fixes the wipe, switch to the safe wrapper.
+
+**On `ml-dsa`.** It is maintained in the RustCrypto `signatures`
+repository alongside `ecdsa`/`ed25519`, and passes the Wycheproof
+ML-DSA vectors in its own CI. It is pre-1.0 and has not had an
+independent audit; `cargo deny` reports no advisories against 0.1.2.
+It is built on the newer RustCrypto generation (`signature` 3,
+`digest` 0.11), so `pqc` builds carry a second copy of those crates
+next to the `p256`/`rsa` ones. `cargo deny` flags these as duplicate
+warnings, not errors.
+Deployments that want a more widely deployed implementation should
+build with `pqc,boringssl`.
+
+### Assurance
+
+- The RFC 9881 example seed `00..1f` expands to the published LAMPS
+  example public key (SHA-256 `b8b62131…c52d`) on both providers. These
+  are two independent implementations agreeing with an external vector.
+- Signatures cross-verify in both directions (`check_interop`, and the
+  E2E matrix in `tests/test_crypto_pqc.rs`).
+- The RustCrypto deterministic signature over a fixed message is pinned,
+  so a dependency upgrade that changes output fails CI.
+- Not yet covered: an ACVP/Wycheproof sigVer vector file in-tree. The
+  upstream crates run those suites.

@@ -50,7 +50,7 @@ jobs:
     - name: Run clippy
       # Every feature except `boringssl`, which needs a C toolchain + cmake
       # and is covered on Linux/macOS by the `boringssl` job below.
-      run: cargo clippy --locked --all-targets --features builtin-trie,qp-trie,moqt,async,tokio -- -D warnings
+      run: cargo clippy --locked --all-targets --features builtin-trie,qp-trie,moqt,async,tokio,pqc -- -D warnings
 
     - name: Build
       run: cargo build --locked --verbose
@@ -83,6 +83,10 @@ jobs:
           # from silently regressing when the sync side is refactored.
           - "moqt,async"
           - "builtin-trie,moqt,async"
+          # ML-DSA-65 on the RustCrypto provider, with and without MoQT.
+          # `--all-features` in the boringssl job covers pqc on BoringSSL.
+          - "pqc"
+          - "builtin-trie,moqt,pqc"
 
     steps:
     - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4

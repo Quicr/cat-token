@@ -6,7 +6,8 @@
 //! Provides the [`CryptographicAlgorithm`] trait and its three
 //! implementations — [`Es256Algorithm`] (ECDSA P-256), [`Ps256Algorithm`]
 //! (RSA-PSS), and [`HmacSha256Algorithm`] — together with the COSE algorithm
-//! identifiers and a constant-time byte comparison helper.
+//! identifiers and a constant-time byte comparison helper. The `pqc`
+//! feature adds `MlDsa65Algorithm` (ML-DSA-65, FIPS 204) in `mldsa`.
 //!
 //! The primitives themselves run on a pluggable [`CryptoProvider`]
 //! (RustCrypto by default, BoringSSL with the `boringssl` feature); see
@@ -22,6 +23,8 @@ use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 #[cfg(feature = "boringssl")]
 pub mod boringssl;
 pub mod conformance;
+#[cfg(feature = "pqc")]
+pub mod mldsa;
 pub mod provider;
 pub mod rustcrypto;
 
@@ -32,6 +35,9 @@ pub use provider::{
     builtin_provider, default_provider, install_default, is_single_der_sequence,
 };
 pub use rustcrypto::{RUST_CRYPTO, RustCryptoProvider};
+
+#[cfg(feature = "pqc")]
+pub use mldsa::{ALG_ML_DSA_65, MlDsa65Algorithm};
 
 pub use p256::ecdsa::VerifyingKey as Es256VerifyingKey;
 

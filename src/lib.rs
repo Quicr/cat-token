@@ -32,6 +32,13 @@
 //! RustCrypto by default, BoringSSL with the `boringssl` feature. See
 //! [`crypto::provider`] and `docs/CRYPTO-PROVIDERS.md` for selection,
 //! guarantees, and how to add another library.
+//!
+//! ## Post-quantum signatures
+//!
+//! The `pqc` feature adds ML-DSA-65 (FIPS 204, COSE alg -49 per RFC 9964)
+//! token signatures through `crypto::MlDsa65Algorithm`, on both providers.
+//! It is opt-in and outside the CTA-5007-B algorithm set; see
+//! `docs/PQC.md` for the IETF/NSA guidance and what is in scope.
 
 #[cfg(feature = "async")]
 pub mod r#async;

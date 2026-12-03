@@ -5,7 +5,8 @@
 //!
 //! Every cryptographic primitive cat-token executes — hashing, HMAC,
 //! ECDSA/RSA-PSS sign and verify, AES-GCM, and the CSPRNG — is routed
-//! through a [`CryptoProvider`]. Two providers ship with the crate:
+//! through a [`CryptoProvider`]; with the `pqc` feature that includes
+//! ML-DSA-65. Two providers ship with the crate:
 //!
 //! - [`RustCryptoProvider`](super::rustcrypto::RustCryptoProvider) — pure
 //!   Rust (`p256`, `rsa`, `sha2`, `hmac`, `aes-gcm`, `getrandom`). Always
@@ -52,6 +53,11 @@ pub enum SignatureAlgorithm {
     /// RSASSA-PSS with SHA-256, MGF1-SHA-256 and a 32-byte salt
     /// (RFC 8230 §2). Signatures are exactly the modulus length.
     Ps256,
+    /// ML-DSA-65 (FIPS 204), pure mode with an empty context string
+    /// (RFC 9964). Signatures are exactly 3309 bytes; keys use the RFC 9881
+    /// SPKI and seed-only PKCS#8 encodings (see [`super::mldsa`]).
+    #[cfg(feature = "pqc")]
+    MlDsa65,
 }
 
 impl SignatureAlgorithm {
@@ -60,6 +66,8 @@ impl SignatureAlgorithm {
         match self {
             SignatureAlgorithm::Es256 => super::ALG_ES256,
             SignatureAlgorithm::Ps256 => super::ALG_PS256,
+            #[cfg(feature = "pqc")]
+            SignatureAlgorithm::MlDsa65 => super::mldsa::ALG_ML_DSA_65,
         }
     }
 }
@@ -159,7 +167,8 @@ pub trait CryptoProvider: Send + Sync + 'static {
     /// Must fail rather than return predictable bytes.
     fn fill_random(&self, buf: &mut [u8]) -> Result<(), CatError>;
 
-    /// Generate a fresh signing key (P-256 for ES256, 2048-bit RSA for PS256).
+    /// Generate a fresh signing key (P-256 for ES256, 2048-bit RSA for PS256,
+    /// a random 32-byte seed for ML-DSA-65).
     fn generate_signing_key(
         &self,
         alg: SignatureAlgorithm,

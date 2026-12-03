@@ -57,6 +57,10 @@ fn check_rsa<T>(pkey: &PKey<T>) -> Result<(), CatError> {
     Ok(())
 }
 
+fn parse_pkcs8(der: &[u8]) -> Result<PKey<Private>, CatError> {
+    PKey::private_key_from_pkcs8(der).map_err(|_| key_err("invalid PKCS#8 private key"))
+}
+
 fn aead_alg(alg: AeadAlgorithm) -> AeadAlg {
     match alg {
         AeadAlgorithm::Aes128Gcm => AeadAlg::aes_128_gcm(),
@@ -108,6 +112,12 @@ impl CryptoProvider for BoringSslProvider {
                 let pkey = PKey::from_rsa(rsa).map_err(|_| key_err("RSA key wrap failed"))?;
                 Ok(Box::new(Ps256Signer(pkey)))
             }
+            #[cfg(feature = "pqc")]
+            SignatureAlgorithm::MlDsa65 => {
+                let mut seed = zeroize::Zeroizing::new([0u8; super::mldsa::ML_DSA_SEED_BYTES]);
+                self.fill_random(seed.as_mut())?;
+                Ok(Box::new(pqc::MlDsa65Signer::from_seed(&seed)?))
+            }
         }
     }
 
@@ -116,10 +126,9 @@ impl CryptoProvider for BoringSslProvider {
         alg: SignatureAlgorithm,
         der: &[u8],
     ) -> Result<Box<dyn SigningKeyHandle>, CatError> {
-        let pkey =
-            PKey::private_key_from_pkcs8(der).map_err(|_| key_err("invalid PKCS#8 private key"))?;
         match alg {
             SignatureAlgorithm::Es256 => {
+                let pkey = parse_pkcs8(der)?;
                 if pkey.id() != Id::EC {
                     return Err(key_err("ES256 key is not an EC key"));
                 }
@@ -128,12 +137,21 @@ impl CryptoProvider for BoringSslProvider {
                 Ok(Box::new(Es256Signer(key)))
             }
             SignatureAlgorithm::Ps256 => {
+                let pkey = parse_pkcs8(der)?;
                 check_rsa(&pkey)?;
                 let rsa = pkey.rsa().map_err(|_| key_err("invalid RSA key"))?;
                 if !rsa.check_key().unwrap_or(false) {
                     return Err(key_err("inconsistent RSA private key"));
                 }
                 Ok(Box::new(Ps256Signer(pkey)))
+            }
+            #[cfg(feature = "pqc")]
+            SignatureAlgorithm::MlDsa65 => {
+                // BoringSSL has no ML-DSA PKCS#8 parser; use the crate's
+                // canonical one so both providers accept identical bytes.
+                let seed = super::mldsa::ml_dsa_65_seed_from_pkcs8(der)
+                    .ok_or_else(|| key_err("invalid ML-DSA-65 PKCS#8 private key"))?;
+                Ok(Box::new(pqc::MlDsa65Signer::from_seed(&seed)?))
             }
         }
     }
@@ -159,6 +177,12 @@ impl CryptoProvider for BoringSslProvider {
                 let pkey = PKey::from_rsa(rsa).map_err(|_| key_err("RSA key wrap failed"))?;
                 check_rsa(&pkey)?;
                 Ok(Box::new(Ps256Verifier(pkey)))
+            }
+            #[cfg(feature = "pqc")]
+            SignatureAlgorithm::MlDsa65 => {
+                let raw = super::mldsa::ml_dsa_65_public_key_from_spki(der)
+                    .ok_or_else(|| key_err("invalid ML-DSA-65 public key"))?;
+                Ok(Box::new(pqc::MlDsa65Verifier::from_bytes(raw)?))
             }
         }
     }
@@ -337,5 +361,156 @@ impl VerifyingKeyHandle for Ps256Verifier {
         self.0
             .public_key_to_der()
             .map_err(|_| key_err("public key encoding failed"))
+    }
+}
+
+#[cfg(feature = "pqc")]
+mod pqc {
+    //! ML-DSA-65 on BoringSSL.
+    //!
+    //! The private key is driven through `boring-sys` directly rather than
+    //! `boring::mldsa::MlDsaPrivateKey`, whose `Drop` wipes only the seed
+    //! and frees the ~24 KiB expanded key (s1, s2, t0, K) uncleared. Here
+    //! the whole key struct is `OPENSSL_cleanse`d on drop. The public key
+    //! holds no secrets and uses the safe `boring::mldsa` wrapper.
+
+    use super::super::mldsa::{
+        ML_DSA_65_PUBLIC_KEY_BYTES, ML_DSA_65_SIGNATURE_BYTES, ML_DSA_SEED_BYTES, ml_dsa_65_spki,
+    };
+    use super::super::provider::{SignatureAlgorithm, SigningKeyHandle, VerifyingKeyHandle};
+    use super::key_err;
+    use crate::CatError;
+    use boring::mldsa::{Algorithm, MlDsaPublicKey};
+    use boring_sys as ffi;
+    use std::mem::{MaybeUninit, size_of};
+
+    pub(super) struct MlDsa65Signer {
+        key: Box<ffi::MLDSA65_private_key>,
+        public: [u8; ML_DSA_65_PUBLIC_KEY_BYTES],
+    }
+
+    impl MlDsa65Signer {
+        pub(super) fn from_seed(seed: &[u8; ML_DSA_SEED_BYTES]) -> Result<Self, CatError> {
+            ffi::init();
+            // SAFETY: the struct is an opaque byte union, for which all-zero
+            // is a valid value; BoringSSL overwrites it below.
+            let key: Box<ffi::MLDSA65_private_key> = Box::new(unsafe { std::mem::zeroed() });
+            // Construct first so `Drop` cleanses on every exit path below.
+            let mut signer = Self {
+                key,
+                public: [0u8; ML_DSA_65_PUBLIC_KEY_BYTES],
+            };
+            // SAFETY: valid out-pointer and a seed buffer of `seed.len()` bytes.
+            let ok = unsafe {
+                ffi::MLDSA65_private_key_from_seed(&mut *signer.key, seed.as_ptr(), seed.len())
+            };
+            if ok != 1 {
+                return Err(key_err("ML-DSA-65 key expansion failed"));
+            }
+
+            let mut public = MaybeUninit::<ffi::MLDSA65_public_key>::uninit();
+            // SAFETY: `public` is a valid out-pointer; the key was initialised above.
+            if unsafe { ffi::MLDSA65_public_from_private(public.as_mut_ptr(), &*signer.key) } != 1 {
+                return Err(key_err("ML-DSA-65 public key derivation failed"));
+            }
+            let mut cbb = MaybeUninit::<ffi::CBB>::uninit();
+            // SAFETY: a fixed CBB over `signer.public`, which outlives it; the
+            // public key was initialised by `MLDSA65_public_from_private`.
+            let written = unsafe {
+                if ffi::CBB_init_fixed(
+                    cbb.as_mut_ptr(),
+                    signer.public.as_mut_ptr(),
+                    signer.public.len(),
+                ) != 1
+                {
+                    return Err(key_err("ML-DSA-65 public key encoding failed"));
+                }
+                let ok = ffi::MLDSA65_marshal_public_key(cbb.as_mut_ptr(), public.as_ptr());
+                let len = ffi::CBB_len(cbb.as_ptr());
+                ffi::CBB_cleanup(cbb.as_mut_ptr());
+                (ok == 1).then_some(len)
+            };
+            if written != Some(ML_DSA_65_PUBLIC_KEY_BYTES) {
+                return Err(key_err("ML-DSA-65 public key encoding failed"));
+            }
+            Ok(signer)
+        }
+    }
+
+    impl Drop for MlDsa65Signer {
+        fn drop(&mut self) {
+            // SAFETY: wipes exactly the bytes of the owned key struct.
+            unsafe {
+                ffi::OPENSSL_cleanse(
+                    (&mut *self.key as *mut ffi::MLDSA65_private_key).cast(),
+                    size_of::<ffi::MLDSA65_private_key>(),
+                );
+            }
+        }
+    }
+
+    impl SigningKeyHandle for MlDsa65Signer {
+        fn algorithm(&self) -> SignatureAlgorithm {
+            SignatureAlgorithm::MlDsa65
+        }
+
+        fn sign(&self, msg: &[u8]) -> Result<Vec<u8>, CatError> {
+            let mut sig = vec![0u8; ML_DSA_65_SIGNATURE_BYTES];
+            // SAFETY: `sig` holds exactly MLDSA65_SIGNATURE_BYTES; `msg` is a
+            // valid slice; a NULL/0 context selects the empty context. This
+            // is BoringSSL's hedged (randomised) ML-DSA.Sign.
+            let ok = unsafe {
+                ffi::MLDSA65_sign(
+                    sig.as_mut_ptr(),
+                    &*self.key,
+                    msg.as_ptr(),
+                    msg.len(),
+                    std::ptr::null(),
+                    0,
+                )
+            };
+            if ok != 1 {
+                return Err(key_err("ML-DSA-65 signing failed"));
+            }
+            Ok(sig)
+        }
+
+        fn public_key_spki_der(&self) -> Result<Vec<u8>, CatError> {
+            Ok(ml_dsa_65_spki(&self.public))
+        }
+    }
+
+    pub(super) struct MlDsa65Verifier {
+        key: MlDsaPublicKey,
+        public: [u8; ML_DSA_65_PUBLIC_KEY_BYTES],
+    }
+
+    impl MlDsa65Verifier {
+        pub(super) fn from_bytes(
+            public: &[u8; ML_DSA_65_PUBLIC_KEY_BYTES],
+        ) -> Result<Self, CatError> {
+            let key = MlDsaPublicKey::from_slice(Algorithm::MlDsa65, public)
+                .map_err(|_| key_err("invalid ML-DSA-65 public key"))?;
+            Ok(Self {
+                key,
+                public: *public,
+            })
+        }
+    }
+
+    impl VerifyingKeyHandle for MlDsa65Verifier {
+        fn algorithm(&self) -> SignatureAlgorithm {
+            SignatureAlgorithm::MlDsa65
+        }
+
+        fn verify(&self, msg: &[u8], signature: &[u8]) -> Result<(), CatError> {
+            self.key
+                .verify(msg, signature)
+                .map_err(|_| CatError::SignatureVerificationFailed)
+        }
+
+        fn spki_der(&self) -> Result<Vec<u8>, CatError> {
+            Ok(ml_dsa_65_spki(&self.public))
+        }
     }
 }

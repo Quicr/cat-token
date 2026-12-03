@@ -194,6 +194,22 @@ fn bench_crypto_comparison(c: &mut Criterion) {
         })
     });
 
+    #[cfg(feature = "pqc")]
+    {
+        let mldsa = cat_token::crypto::MlDsa65Algorithm::new_with_key_pair().unwrap();
+        let mldsa_sig = mldsa.sign(test_data).unwrap();
+        group.bench_function("mldsa65_sign", |b| {
+            b.iter(|| black_box(mldsa.sign(test_data).unwrap()))
+        });
+        group.bench_function("mldsa65_verify", |b| {
+            b.iter(|| {
+                mldsa
+                    .verify(black_box(test_data), black_box(&mldsa_sig))
+                    .unwrap()
+            })
+        });
+    }
+
     group.finish();
 }
 
