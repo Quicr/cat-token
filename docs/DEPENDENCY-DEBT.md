@@ -25,6 +25,11 @@ survive that audit; that is why they are here.
   If you use cat-token on the issuer side, prefer an ES256 signing
   key or a KMS-backed signer that does not expose the private key to
   process memory.
+- **Mitigation available now:** build with `--features boringssl`.
+  PS256 signing and verification then run in BoringSSL's constant-time
+  RSA. The `rsa` crate is used only to parse public keys and enforce
+  the modulus-size policy, with no private-key operations. See
+  `docs/CRYPTO-PROVIDERS.md` §5.
 - **Fix path:** `rsa 0.10` stabilizes the constant-time
   implementation. Track the milestone at
   <https://github.com/RustCrypto/RSA/issues/626>. When `rsa 0.10.0`

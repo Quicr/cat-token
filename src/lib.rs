@@ -25,6 +25,13 @@
 //! feature-less build when integrating cat-token into a non-MoQT
 //! authorization system; use `--features moqt` (or the default) when
 //! terminating CAT-4-MOQT at a relay.
+//!
+//! ## Crypto backend
+//!
+//! Every primitive runs on a pluggable [`crypto::CryptoProvider`]:
+//! RustCrypto by default, BoringSSL with the `boringssl` feature. See
+//! [`crypto::provider`] and `docs/CRYPTO-PROVIDERS.md` for selection,
+//! guarantees, and how to add another library.
 
 #[cfg(feature = "async")]
 pub mod r#async;

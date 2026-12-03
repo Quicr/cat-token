@@ -23,11 +23,30 @@ fn hmac_key() -> Vec<u8> {
     hex::decode(HMAC_KEY_HEX).unwrap()
 }
 
-fn es256_algorithm() -> Es256Algorithm {
+fn es256_signing_key() -> SigningKey {
     let key_bytes = hex::decode(ES256_PRIVATE_KEY_HEX).unwrap();
-    let signing_key = SigningKey::from_bytes(key_bytes.as_slice().into()).unwrap();
+    SigningKey::from_bytes(key_bytes.as_slice().into()).unwrap()
+}
+
+/// ES256 bound to the default provider (BoringSSL under `--features
+/// boringssl`, RustCrypto otherwise).
+fn es256_algorithm() -> Es256Algorithm {
+    let signing_key = es256_signing_key();
     let verifying_key = VerifyingKey::from(&signing_key);
     Es256Algorithm::from_key_pair(signing_key, verifying_key)
+        .expect("fixed test key pair is consistent")
+}
+
+/// ES256 pinned to RustCrypto, whose RFC 6979 deterministic nonces are
+/// what makes the published ES256 vectors byte-reproducible.
+fn es256_algorithm_deterministic() -> Es256Algorithm {
+    use p256::pkcs8::EncodePrivateKey;
+    let der = es256_signing_key().to_pkcs8_der().unwrap();
+    Es256Algorithm::from_private_key_der_with_provider(
+        der.as_bytes(),
+        &cat_token::crypto::RUST_CRYPTO,
+    )
+    .unwrap()
 }
 
 fn cose_bytes_from_vector(v: &JsonValue) -> Vec<u8> {
@@ -314,11 +333,20 @@ fn test_vector_token_es256_reproduces() {
     token.core.exp = Some(v["claims"]["exp"].as_i64().unwrap());
     token.core.nbf = Some(v["claims"]["nbf"].as_i64().unwrap());
 
-    let alg = es256_algorithm();
+    let alg = es256_algorithm_deterministic();
     let encoded = encode_token(&token, &alg).unwrap();
 
     let expected_hex = v["cose_hex"].as_str().unwrap();
     assert_eq!(hex::encode(&encoded), expected_hex);
+
+    // The default provider may sign non-deterministically (BoringSSL hedges
+    // ECDSA nonces), so only require that its output verifies under the
+    // vector key.
+    let default_alg = es256_algorithm();
+    let fresh = encode_token(&token, &default_alg).unwrap();
+    Decoder::with_algorithm(&alg)
+        .decode(&fresh)
+        .expect("default-provider ES256 token verifies under the vector key");
 }
 
 #[test]

@@ -5,8 +5,7 @@
 
 use cat_token::*;
 use chrono::{Duration, Utc};
-use p256::ecdsa::SigningKey;
-use p256::pkcs8::DecodePrivateKey;
+use p256::pkcs8::EncodePrivateKey;
 use std::env;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -185,11 +184,18 @@ fn generate_moqt_token(args: &[String]) -> Result<(), Box<dyn std::error::Error>
     }
 
     let pem = zeroize::Zeroizing::new(std::fs::read_to_string(key_path)?);
-    let signing_key = SigningKey::from_pkcs8_pem(&pem)
-        .or_else(|_| p256::SecretKey::from_sec1_pem(&pem).map(SigningKey::from))
+    // PKCS#8 loads straight into the default crypto provider. Legacy SEC1
+    // ("EC PRIVATE KEY") files are re-wrapped as PKCS#8 first.
+    let algorithm = Es256Algorithm::from_private_key_pem(&pem)
+        .or_else(|_| {
+            let sec1 = p256::SecretKey::from_sec1_pem(&pem)
+                .map_err(|e| format!("failed to load private key: {e}"))?;
+            let der = sec1
+                .to_pkcs8_der()
+                .map_err(|e| format!("failed to re-encode private key: {e}"))?;
+            Es256Algorithm::from_private_key_der(der.as_bytes()).map_err(|e| e.to_string())
+        })
         .map_err(|e| format!("failed to load private key: {e}"))?;
-    let verifying_key = p256::ecdsa::VerifyingKey::from(&signing_key);
-    let algorithm = Es256Algorithm::from_key_pair(signing_key, verifying_key);
 
     let mut scope_builder = match role.as_str() {
         "publisher" => MoqtScopeBuilder::new().publisher(),

@@ -2587,7 +2587,7 @@ impl DpopValidator {
         match proof.header.alg {
             crate::crypto::ALG_ES256 => {
                 let verifying_key = proof.header.jwk.to_verifying_key()?;
-                let alg = Es256Algorithm::new_verifier(verifying_key);
+                let alg = Es256Algorithm::new_verifier(verifying_key)?;
                 alg.verify(&signing_input, &proof.signature)?;
             }
             crate::crypto::ALG_PS256 => {

@@ -1,0 +1,430 @@
+# Crypto providers
+
+cat-token runs every cryptographic primitive (hashing, HMAC, ES256,
+PS256, AES-GCM and the CSPRNG) through a **`CryptoProvider`**. The
+crate keeps protocol logic, encoding and security policy. The provider
+supplies the primitives. Supporting a new crypto library means
+implementing one trait and two key-handle traits. Nothing else in the
+crate changes.
+
+| Provider | Feature | Library | Status |
+|---|---|---|---|
+| `RustCryptoProvider` | always compiled | `p256`, `rsa`, `sha2`, `hmac`, `aes-gcm`, `getrandom` | default |
+| `BoringSslProvider` | `boringssl` | BoringSSL via [`cloudflare/boring`](https://github.com/cloudflare/boring) 5.6 | default when the feature is on |
+| mbedTLS, CiscoSSL, HSM/PKCS#11, … | — | — | see [Writing a provider](#writing-a-provider) |
+
+---
+
+## 1. Architecture
+
+```
+            ┌─────────────────────────── cat-token ────────────────────────────┐
+ token  ──▶ │ COSE/CWT decode ─▶ Es256Algorithm / Ps256Algorithm / Hmac…       │
+ bytes      │                    │  policy: sig length, RSA 2048–4096,         │
+            │                    │  key↔alg binding, PEM labels, constant-time │
+            │                    │  MAC compare, mismatched-pair rejection     │
+            │                    ▼                                             │
+            │        Box<dyn SigningKeyHandle> / Box<dyn VerifyingKeyHandle>   │
+            │                    │   (parsed once, at key construction)        │
+            │  claims, trie, ────┤                                             │
+            │  catpor, JWK,      ▼                                             │
+            │  Encrypt0 ──▶ &'static dyn CryptoProvider                        │
+            └────────────────────┬─────────────────────────────────────────────┘
+                                 │  sha256 · sha512_256 · hmac_sha256 · fill_random
+                                 │  generate / import keys · aead_seal / aead_open
+                 ┌───────────────┼────────────────┬──────────────────┐
+                 ▼               ▼                ▼                  ▼
+            RustCrypto       BoringSSL        mbedTLS (future)  CiscoSSL (future)
+```
+
+The source is under `src/crypto/`:
+
+| File | Contents |
+|---|---|
+| `provider.rs` | The `CryptoProvider`, `SigningKeyHandle` and `VerifyingKeyHandle` traits, `SignatureAlgorithm`, `AeadAlgorithm`, and default-provider selection |
+| `rustcrypto.rs` | `RustCryptoProvider` and its `RUST_CRYPTO` static |
+| `boringssl.rs` | `BoringSslProvider` and its `BORINGSSL` static (`boringssl` feature only) |
+| `conformance.rs` | The public conformance suite every provider must pass |
+| `mod.rs` | `Es256Algorithm`, `Ps256Algorithm` and `HmacSha256Algorithm` (the policy layer), plus COSE helpers |
+
+### Policy vs. mechanism
+
+The crate enforces these checks for every provider, so a new backend
+cannot weaken them:
+
+| Check | Where |
+|---|---|
+| ES256 signature is exactly 64 bytes (`r ‖ s`), else `SignatureVerificationFailed` | `Es256Algorithm::verify` |
+| PS256 signature length equals the modulus length | `Ps256Algorithm::verify` |
+| RSA modulus is 2048–4096 bits (`MIN_RSA_KEY_SIZE..=MAX_RSA_KEY_SIZE`), for verify *and* signing keys | `Ps256Algorithm::from_*` |
+| HMAC tag is exactly 32 bytes and compared in constant time; the expected tag is zeroized | `HmacSha256Algorithm::verify` |
+| Provider-returned key handles carry the requested algorithm | `require_algorithm` |
+| ES256 public keys are parsed a second time by `p256` as a cross-check | `Es256Algorithm::from_public_key_der_with_provider` |
+| `from_key_pair` rejects a verifying key that isn't the public half of the signing key | `Es256Algorithm::from_key_pair` |
+| PEM loaders accept only `PRIVATE KEY` or `PUBLIC KEY` labels, as appropriate; private PEM is decoded into zeroizing storage | `decode_*_pem` |
+| A provider that emits a wrong-length signature is reported as an error, never put on the wire | `*::sign` |
+| AEAD key and nonce lengths are checked before the backend is called | `check_aead_lengths` |
+| COSE `Sig_structure` / `MAC_structure` / `Enc_structure` construction | crate |
+
+The provider is responsible for correct primitives, full key
+validation on import, wiping private keys on drop, and thread safety.
+
+---
+
+## 2. Choosing a provider
+
+### Build-time default
+
+```toml
+# RustCrypto (pure Rust, no C toolchain needed)
+cat-token = "0.3"
+
+# BoringSSL: every primitive runs in BoringSSL
+cat-token = { version = "0.3", features = ["boringssl"] }
+```
+
+With `boringssl` enabled, `default_provider()` resolves to BoringSSL.
+The RustCrypto provider stays compiled, so it can be selected
+explicitly (the test-vector generator does this; see §4).
+
+> Cargo features are additive. If any crate in your dependency graph
+> enables `cat-token/boringssl`, the default switches to BoringSSL for
+> the whole process. To pin a backend regardless of features, call
+> `install_default` (below).
+
+### Runtime override: `install_default`
+
+```rust
+use cat_token::crypto;
+
+fn main() {
+    // Must be the first cryptographic operation in the process.
+    crypto::install_default(&crypto::RUST_CRYPTO).expect("provider already fixed");
+    // ...
+}
+```
+
+The default resolves **once**, on first use, in this order:
+
+1. what `install_default` set before that first use;
+2. BoringSSL if the `boringssl` feature is enabled;
+3. RustCrypto.
+
+After that it is frozen. A later `install_default` returns an error
+naming the provider in use, so the backend can't change underneath live
+keys. Check `crypto::default_provider().name()` at startup if you need
+to assert which backend you got.
+
+### Per-key binding
+
+Each key remembers the provider it was created with:
+
+```rust
+use cat_token::crypto::RUST_CRYPTO;
+use cat_token::*;
+
+let issuer = Es256Algorithm::generate_with_provider(&RUST_CRYPTO)?;
+let relay  = Es256Algorithm::from_public_key_der_with_provider(&spki_der, &RUST_CRYPTO)?;
+let hmac   = HmacSha256Algorithm::new_with_provider(&key, &RUST_CRYPTO);
+assert_eq!(issuer.provider_name(), "rustcrypto");
+```
+
+| Type | Default-provider constructors | Explicit-provider constructors |
+|---|---|---|
+| `Es256Algorithm` | `new_with_key_pair`, `from_key_pair`, `new_verifier`, `from_{public,private}_key_{pem,der}` | `generate_with_provider`, `from_{public,private}_key_der_with_provider` |
+| `Ps256Algorithm` | `new_with_key_pair`, `new_verifier`, `from_{public,private}_key_{pem,der}` | `generate_with_provider`, `from_{public,private}_key_der_with_provider` |
+| `HmacSha256Algorithm` | `new`, `from_secret_key`, `generate_key` | `new_with_provider` |
+
+Primitives with no key object always use the **default** provider:
+claim hashing (`catu`/`cath` SHA-256 and SHA-512/256), URI-trie hash
+matching, JWK thumbprints, `catpor` randomness, DPoP embedded-key
+verification and COSE_Encrypt0.
+
+---
+
+## 3. Building with BoringSSL
+
+`boring-sys` compiles the vendored BoringSSL sources and generates
+bindings with `bindgen`, so the build machine needs:
+
+- `cmake`
+- a C/C++ compiler (Xcode CLT, GCC or Clang)
+- `libclang` for bindgen
+
+Verified on macOS arm64 with Homebrew `cmake` and Xcode clang.
+
+**`LIBCLANG_PATH` pitfall.** If `LIBCLANG_PATH` points at a cross
+toolchain's libclang (for example an ESP32/xtensa toolchain), bindgen
+fails with `unknown type name '__uint32_t'` followed by an
+`arm64-apple-darwin` assertion. Override it for the build:
+
+```sh
+LIBCLANG_PATH=/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib \
+  cargo test --features boringssl
+```
+
+Other `boring-sys` build knobs (prebuilt BoringSSL via
+`BORING_BSSL_PATH`, sysroots, cross-compilation) are documented in the
+[`boring` repository](https://github.com/cloudflare/boring).
+
+**On `cloudflare/boring`.** As of 2026-12-02 the repository is under
+active maintenance by Cloudflare, which also runs it in production
+(Pingora, quiche). It has 100+ contributors, releases every 1–3 weeks
+(v5.3 → v5.6.1 between October and November 2026), recent commits that
+harden FFI slice handling and fix leaks on error paths, and it is not
+archived. Licences are Apache-2.0 for `boring` and MIT for `boring-sys`
+(BoringSSL itself is ISC/OpenSSL), all allowed by `deny.toml`.
+
+---
+
+## 4. Behavioural differences between providers
+
+Both providers produce output that verifies under the other; the
+interop suite checks every direction. The one observable difference is
+the ES256 nonce:
+
+| | RustCrypto | BoringSSL |
+|---|---|---|
+| ES256 nonce | RFC 6979, deterministic: same key and message give the same signature | Hedged: the nonce is derived from the private key and digest mixed with fresh entropy, so signatures differ each time. A stuck RNG can't repeat `k`. |
+
+Because BoringSSL ES256 signatures aren't reproducible, anything that
+must be **byte-reproducible** pins RustCrypto explicitly:
+`generate-test-vectors` and `tests/test_vectors.rs`
+(`es256_algorithm_deterministic`). The vector generator produces
+identical output, with 30/30 draft vectors matching, with and without
+`--features boringssl`.
+
+PS256 is randomised (PSS salt) on both.
+
+---
+
+## 5. Security notes
+
+- **Marvin (RUSTSEC-2023-0071).** The `rsa` crate's private-key
+  operations are not constant time. Issuers that sign PS256 can avoid
+  that code path entirely by building with `boringssl`: PS256 signing
+  then runs in BoringSSL's constant-time RSA. See
+  `docs/DEPENDENCY-DEBT.md`.
+- **RUSTSEC-2026-0387 (`crypto-bigint` 0.5 constant-time issues).**
+  `p256 0.13` depends on `crypto-bigint 0.5.5`, and the fix exists only
+  in 0.7.6+. This affects secret-scalar arithmetic in RustCrypto ES256
+  *signing*. Verification works on public values only. Issuers that
+  sign ES256 can avoid the affected code by building with `boringssl`.
+  The advisory predates the provider work and is not suppressed in
+  `deny.toml`.
+- **What still uses RustCrypto under `boringssl`.** Only *public* key
+  parsing and encoding (`p256::VerifyingKey`, `rsa::RsaPublicKey`) for
+  the public API types `Es256Algorithm::verifying_key()`,
+  `Ps256Algorithm::public_key()` and `Jwk` conversions, and the RSA
+  modulus-size policy check. None of these touch secret material.
+  `Es256Algorithm::from_key_pair` takes a `p256::SigningKey`, whose
+  public key `p256` derived when you built it. To keep all private-key
+  math inside BoringSSL, load signing keys with
+  `from_private_key_{pem,der}` instead (the `cat-cli` binary does).
+- **`generate_jti`** (DPoP proof IDs) uses `uuid::Uuid::new_v4`, which
+  reads the OS CSPRNG directly. A JTI is a uniqueness nonce, not key
+  material, and the function's signature is infallible.
+- **Strict DER.** OpenSSL-lineage `d2i_*` parsers ignore trailing
+  bytes. The BoringSSL provider rejects anything that isn't a single
+  DER `SEQUENCE` (`crypto::is_single_der_sequence`) before parsing, so
+  it is as strict as the RustCrypto DER decoder. Use the same helper in
+  any OpenSSL-derived provider (CiscoSSL).
+- **Zeroization.** RustCrypto key types implement `ZeroizeOnDrop`.
+  BoringSSL's `OPENSSL_free` cleanses memory, so dropping a key handle
+  wipes the key. The BoringSSL AEAD path also wipes its output buffer
+  when authentication fails. Known gap, present before this change: the
+  RustCrypto `hmac` and `aes-gcm` cipher states are stack values that
+  aren't explicitly zeroized.
+- **FIPS.** `boring` has a `fips` feature, but it is not wired through
+  cat-token yet. It needs the specific FIPS-validated BoringSSL build
+  and toolchain, which this repository has not tested.
+
+---
+
+## 6. Performance
+
+A provider is a `&'static dyn CryptoProvider`. The cost model:
+
+- **Key parsing happens once.** Constructors import keys into
+  provider-native handles (`EVP_PKEY`, `EC_KEY`, `p256::VerifyingKey`).
+  Sign and verify never re-parse.
+- **No reference counting or locks on the hot path.** Resolving the
+  default is one `OnceLock` acquire-load. Handles are owned `Box<dyn …>`.
+- **Digests return `[u8; 32]`** with no heap allocation. URI-trie hash
+  matching dropped a `Vec` allocation and an `expect`.
+- **One virtual call per primitive.** That is a few nanoseconds against
+  microseconds for the operation itself.
+
+Measured with `cargo bench --bench crypto_bench` (criterion, macOS
+arm64, release build). "Before" is the pre-provider commit `cb7e29f`:
+
+| Operation | Before (`ring` + RustCrypto) | RustCrypto provider | BoringSSL provider |
+|---|---:|---:|---:|
+| `hash_sha256` (13 B) | 89 ns | 88 ns | 77 ns |
+| HMAC-SHA256 sign | 813 ns | 159 ns | 188 ns |
+| HMAC-SHA256 verify | 813 ns | 181 ns | 192 ns |
+| ES256 sign | 104 µs | 98 µs | 10.6 µs |
+| ES256 verify | 168 µs | 167 µs | 26.3 µs |
+| PS256 sign (2048) | 717 µs | 705 µs | 307 µs |
+| PS256 verify (2048) | 89.6 µs | 87.6 µs | 7.8 µs |
+| COSE `Sig_structure` build | 146 ns | 147 ns | 147 ns |
+| Claim validation (`token_bench`) | 51.2 ns | 51.4 ns | 51.2 ns |
+| MoQT single-scope authorize | 32.3 ns | 32.5 ns | 34.5 ns |
+
+On the RustCrypto provider, every operation matches or beats the
+previous implementation. The HMAC speed-up comes from enabling
+`sha2`'s ARMv8 SHA-2 backend on aarch64 (`Cargo.toml`, target-specific
+`asm` feature; x86_64 already uses SHA-NI). Without that feature,
+`sha2` falls back to software rounds and SHA-256 is about 5× slower
+than `ring`. Keep it enabled on aarch64. BoringSSL is 4–11× faster on
+signatures. Relays verifying ES256 at high rates should prefer it.
+
+---
+
+## 7. Writing a provider
+
+Adding mbedTLS, CiscoSSL, a PKCS#11 HSM or any other backend takes the
+same steps.
+
+### 7.1 Skeleton
+
+```rust
+use cat_token::crypto::{
+    AeadAlgorithm, CryptoProvider, SignatureAlgorithm, SigningKeyHandle, VerifyingKeyHandle,
+};
+use cat_token::CatError;
+
+pub struct MbedTlsProvider;
+pub static MBEDTLS: MbedTlsProvider = MbedTlsProvider;
+
+impl CryptoProvider for MbedTlsProvider {
+    fn name(&self) -> &'static str { "mbedtls" }
+    fn sha256(&self, data: &[u8]) -> [u8; 32] { /* mbedtls_sha256 */ }
+    fn sha512_256(&self, data: &[u8]) -> [u8; 32] { /* see notes */ }
+    fn hmac_sha256(&self, key: &[u8], data: &[u8]) -> Result<[u8; 32], CatError> { /* mbedtls_md_hmac */ }
+    fn fill_random(&self, buf: &mut [u8]) -> Result<(), CatError> { /* ctr_drbg / psa_generate_random */ }
+    fn generate_signing_key(&self, alg: SignatureAlgorithm)
+        -> Result<Box<dyn SigningKeyHandle>, CatError> { /* ... */ }
+    fn signing_key_from_pkcs8_der(&self, alg: SignatureAlgorithm, der: &[u8])
+        -> Result<Box<dyn SigningKeyHandle>, CatError> { /* mbedtls_pk_parse_key */ }
+    fn verifying_key_from_spki_der(&self, alg: SignatureAlgorithm, der: &[u8])
+        -> Result<Box<dyn VerifyingKeyHandle>, CatError> { /* mbedtls_pk_parse_public_key */ }
+    fn aead_seal(&self, alg: AeadAlgorithm, key: &[u8], nonce: &[u8], aad: &[u8], pt: &[u8])
+        -> Result<Vec<u8>, CatError> { /* mbedtls_gcm_crypt_and_tag */ }
+    fn aead_open(&self, alg: AeadAlgorithm, key: &[u8], nonce: &[u8], aad: &[u8], ct: &[u8])
+        -> Result<Vec<u8>, CatError> { /* mbedtls_gcm_auth_decrypt */ }
+}
+```
+
+A provider can live in a separate crate. It needs only the public
+`cat_token::crypto` items. To ship it inside cat-token, add
+`src/crypto/<name>.rs` behind a `<name>` feature, mirroring
+`boringssl.rs`, and add it to `builtin_provider()` only if it should
+become a default.
+
+### 7.2 Contract checklist
+
+| Requirement | Why it matters |
+|---|---|
+| `sign` receives the **whole message** (the COSE `Sig_structure`) and hashes it internally with SHA-256 | Signing a pre-hash twice, or not at all, breaks interop |
+| ES256 signatures are raw 64-byte `r ‖ s`, zero-padded to 32 bytes each | COSE is not DER. mbedTLS and OpenSSL-family libraries emit DER, so convert (see `boringssl.rs`) |
+| PS256 uses PSS + MGF1-SHA-256 + **salt length 32**, set explicitly on both sign and verify | Auto-detected salt lengths accept non-conformant signatures |
+| `verify` returns `CatError::SignatureVerificationFailed` for every non-verifying or malformed input; `Ok(true)`/`Ok(false)`-style APIs must map `false` to that error | The suite checks the exact variant |
+| Imports reject wrong key type, wrong curve (P-256 only), off-curve points, inconsistent RSA keys and trailing DER bytes | Prevents key confusion; use `is_single_der_sequence` with `d2i`-style parsers |
+| Private keys are wiped on drop | Key handles may sit in long-lived resolvers |
+| All methods are thread-safe through `&self` (`Send + Sync`) | Relays verify concurrently. mbedTLS needs `MBEDTLS_THREADING_C` or a per-call context, and its CTR-DRBG needs a mutex |
+| `fill_random` fails rather than returning weak bytes | `catpor` and nonces fail closed on error |
+| `aead_open` releases no plaintext unless the tag verifies | Standard AEAD contract; wipe scratch buffers on failure |
+| Digests must not panic | Called on attacker-controlled input |
+
+### 7.3 Library-specific notes
+
+- **CiscoSSL / OpenSSL derivatives.** The `openssl` crate's API is
+  almost identical to `boring`'s (`PKey`, `Signer`, `EcdsaSig`), so
+  `boringssl.rs` ports nearly line for line. Differences: AEAD uses
+  `symm::{encrypt_aead, decrypt_aead}`, since OpenSSL has no `EVP_AEAD`,
+  and SHA-512/256 is `EVP_sha512_256()` (OpenSSL ≥ 1.1.1). Keep the `is_single_der_sequence`
+  check. In FIPS mode, confirm the module permits PSS with salt
+  length 32 and P-256 ECDSA (both are approved).
+- **mbedTLS 3.x.** `mbedtls_pk_parse_key` takes a PKCS#8 DER buffer and
+  `mbedtls_pk_parse_public_key` takes SPKI DER. `mbedtls_pk_sign` with
+  ECDSA emits DER, so convert it to `r ‖ s`. For PS256 call
+  `mbedtls_rsa_set_padding(ctx, MBEDTLS_RSA_PKCS_V21, MBEDTLS_MD_SHA256)`
+  and use `mbedtls_pk_verify_ext` with
+  `mbedtls_pk_rsassa_pss_options { expected_salt_len = 32 }`; the default
+  `MBEDTLS_RSA_SALT_LEN_ANY` is too lax. SHA-512/256 is not built in:
+  implement it as SHA-512 with the FIPS 180-4 §5.3.6.2 IVs truncated to
+  32 bytes, or wrap a vetted implementation. The KAT in the conformance
+  suite catches a wrong result.
+- **HSM / PKCS#11.** Implement `SigningKeyHandle` over a session object
+  handle. `signing_key_from_pkcs8_der` can return an error if keys
+  never leave the device; add your own constructor that returns
+  `Box<dyn SigningKeyHandle>` and build `Es256Algorithm` from the
+  provider's SPKI.
+
+### 7.4 Conformance and interop
+
+Every provider must pass:
+
+```rust
+use cat_token::crypto::{conformance, RUST_CRYPTO};
+
+#[test]
+fn mbedtls_conforms() {
+    conformance::check_provider(&MBEDTLS).unwrap();
+    conformance::check_interop(&MBEDTLS, &RUST_CRYPTO).unwrap();
+}
+```
+
+`check_provider` covers:
+
+- **Known-answer vectors:** SHA-256 and SHA-512/256 (FIPS 180-4),
+  HMAC-SHA-256 (RFC 4231 test cases 1 and 6), AES-128/256-GCM (GCM spec
+  test cases 4 and 16), and ES256 verify (RFC 6979 A.2.5).
+- **Signatures:** generate → sign → verify round trips, SPKI round
+  trips, and the exact error variant for tampered, truncated, extended,
+  empty, all-zero and out-of-range signatures. It also checks that PSS
+  salts are randomised.
+- **AEAD:** tamper detection at the start, middle and end of the
+  ciphertext and tag; AAD mismatch; short input; key and nonce length
+  checks; the empty-message case.
+- **Key confusion:** P-384, Ed25519 and RSA keys presented as ES256, EC
+  keys presented as PS256, garbage and truncated DER, and trailing
+  bytes.
+
+`check_interop` signs on each side and verifies on the other, for ES256
+and PS256 in both directions, and cross-checks AEAD and HMAC.
+
+To add a provider to the repository's own matrix, push it into the
+`providers()` helpers in `tests/test_crypto_providers.rs` and
+`tests/test_crypto_provider_e2e.rs`. The E2E suite then runs issuer →
+relay flows (ES256, PS256 and HMAC tokens; MoQT scope authorization;
+pinned-issuer resolver; DPoP-bound tokens with forged-proof rejection;
+algorithm confusion; bit-flip tampering) for every provider pair.
+
+### 7.5 CI
+
+Add a job like the `boringssl` job in `.github/workflows/ci.yml`. It
+should install the library's build dependencies, then run
+`cargo clippy --features <name> -- -D warnings` and
+`cargo test --features <name>`.
+
+---
+
+## 8. Test inventory
+
+| File | Covers |
+|---|---|
+| `src/crypto/conformance.rs` | The reusable conformance suite (§7.4) |
+| `tests/test_crypto_providers.rs` | Conformance and interop for every compiled provider; default-provider resolution and freezing; per-key binding; ES256/PS256/HMAC policy (lengths, RSA bounds, mismatched pairs, PEM labels, verify-only keys); DER framing |
+| `tests/test_crypto_provider_e2e.rs` | Issuer → relay flows across every provider pair (§7.4) and COSE_Encrypt0 |
+| `tests/test_crypto_provider_install.rs` | Installs a counting provider and drives the public API end to end. Asserts that every primitive (both digests, HMAC, RNG, key generation and import, sign, verify, AEAD seal and open) reaches the installed provider, so no code path bypasses it |
+| `tests/test_vectors.rs` | Published vectors reproduce byte for byte (pinned to RustCrypto); default-provider ES256 output verifies under the vector key |
+
+Run the full matrix locally:
+
+```sh
+cargo test                       # RustCrypto default
+cargo test --features boringssl  # BoringSSL default, RustCrypto also exercised
+cargo test --all-features
+```

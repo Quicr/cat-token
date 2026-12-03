@@ -7,10 +7,7 @@
 //! working memory under adversarial input.
 
 use crate::CatError;
-use aes_gcm::{
-    Aes128Gcm, Aes256Gcm, KeyInit, Nonce,
-    aead::{Aead, AeadCore, OsRng},
-};
+use crate::crypto::{AeadAlgorithm, default_provider};
 use ciborium::Value;
 use std::io::Cursor;
 
@@ -40,11 +37,15 @@ impl EncryptionAlgorithm {
         }
     }
 
-    fn key_size(&self) -> usize {
+    fn aead(&self) -> AeadAlgorithm {
         match self {
-            EncryptionAlgorithm::A128Gcm => 16,
-            EncryptionAlgorithm::A256Gcm => 32,
+            EncryptionAlgorithm::A128Gcm => AeadAlgorithm::Aes128Gcm,
+            EncryptionAlgorithm::A256Gcm => AeadAlgorithm::Aes256Gcm,
         }
+    }
+
+    fn key_size(&self) -> usize {
+        self.aead().key_len()
     }
 }
 
@@ -85,38 +86,13 @@ pub fn cose_encrypt0(
     let protected = encode_protected_header(algorithm.alg_id())?;
     let aad = build_enc_structure(&protected)?;
 
-    let (nonce_bytes, ciphertext) = match algorithm {
-        EncryptionAlgorithm::A128Gcm => {
-            let cipher = Aes128Gcm::new_from_slice(key)
-                .map_err(|e| CatError::KeyOperationFailed(e.to_string()))?;
-            let nonce = Aes128Gcm::generate_nonce(&mut OsRng);
-            let ct = cipher
-                .encrypt(
-                    &nonce,
-                    aes_gcm::aead::Payload {
-                        msg: plaintext,
-                        aad: &aad,
-                    },
-                )
-                .map_err(|e| CatError::KeyOperationFailed(e.to_string()))?;
-            (nonce.to_vec(), ct)
-        }
-        EncryptionAlgorithm::A256Gcm => {
-            let cipher = Aes256Gcm::new_from_slice(key)
-                .map_err(|e| CatError::KeyOperationFailed(e.to_string()))?;
-            let nonce = Aes256Gcm::generate_nonce(&mut OsRng);
-            let ct = cipher
-                .encrypt(
-                    &nonce,
-                    aes_gcm::aead::Payload {
-                        msg: plaintext,
-                        aad: &aad,
-                    },
-                )
-                .map_err(|e| CatError::KeyOperationFailed(e.to_string()))?;
-            (nonce.to_vec(), ct)
-        }
-    };
+    // Random 96-bit nonce per message. Keys are expected to protect far
+    // fewer than 2^32 messages, keeping collision probability negligible.
+    let aead = algorithm.aead();
+    let provider = default_provider();
+    let mut nonce_bytes = vec![0u8; aead.nonce_len()];
+    provider.fill_random(&mut nonce_bytes)?;
+    let ciphertext = provider.aead_seal(aead, key, &nonce_bytes, &aad, plaintext)?;
 
     let unprotected = vec![(
         Value::Integer(5.into()), // IV
@@ -259,41 +235,23 @@ pub fn cose_decrypt0_with_max_plaintext(
         )));
     }
 
-    match alg_id {
-        ALG_A128GCM => {
-            let cipher = Aes128Gcm::new_from_slice(key)
-                .map_err(|e| CatError::KeyOperationFailed(e.to_string()))?;
-            let nonce = Nonce::from_slice(&nonce_bytes);
-            cipher
-                .decrypt(
-                    nonce,
-                    aes_gcm::aead::Payload {
-                        msg: &ciphertext,
-                        aad: &aad,
-                    },
-                )
-                .map_err(|_| {
-                    CatError::KeyOperationFailed("AES-128-GCM decryption failed".to_string())
-                })
+    let aead = match alg_id {
+        ALG_A128GCM => AeadAlgorithm::Aes128Gcm,
+        ALG_A256GCM => AeadAlgorithm::Aes256Gcm,
+        _ => {
+            return Err(CatError::UnsupportedAlgorithm(format!(
+                "Unknown encryption algorithm: {alg_id}"
+            )));
         }
-        ALG_A256GCM => {
-            let cipher = Aes256Gcm::new_from_slice(key)
-                .map_err(|e| CatError::KeyOperationFailed(e.to_string()))?;
-            let nonce = Nonce::from_slice(&nonce_bytes);
-            cipher
-                .decrypt(
-                    nonce,
-                    aes_gcm::aead::Payload {
-                        msg: &ciphertext,
-                        aad: &aad,
-                    },
-                )
-                .map_err(|_| {
-                    CatError::KeyOperationFailed("AES-256-GCM decryption failed".to_string())
-                })
-        }
-        _ => Err(CatError::UnsupportedAlgorithm(format!(
-            "Unknown encryption algorithm: {alg_id}"
-        ))),
+    };
+    if key.len() != aead.key_len() {
+        return Err(CatError::KeyOperationFailed(format!(
+            "Key size mismatch: expected {}, got {}",
+            aead.key_len(),
+            key.len()
+        )));
     }
+    default_provider()
+        .aead_open(aead, key, &nonce_bytes, &aad, &ciphertext)
+        .map_err(|_| CatError::KeyOperationFailed("AES-GCM decryption failed".to_string()))
 }

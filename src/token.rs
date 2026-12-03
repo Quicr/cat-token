@@ -457,13 +457,11 @@ pub(crate) fn apply_match_value(mv: &crate::claims::MatchValue, input: &str) -> 
             }
         }
         MatchValue::Sha256(expected) => {
-            use sha2::{Digest, Sha256};
-            let hash = Sha256::digest(input.as_bytes());
+            let hash = crate::crypto::default_provider().sha256(input.as_bytes());
             hash.as_slice() == expected.as_slice()
         }
         MatchValue::Sha512_256(expected) => {
-            use sha2::{Digest, Sha512_256};
-            let hash = Sha512_256::digest(input.as_bytes());
+            let hash = crate::crypto::default_provider().sha512_256(input.as_bytes());
             hash.as_slice() == expected.as_slice()
         }
     }
@@ -865,17 +863,11 @@ impl Default for CatPorBlockList {
     }
 }
 
-// Fill `buf` from a per-thread `SystemRandom`. `ring`'s `SystemRandom` is not
-// `Sync`, so a thread-local reuses one handle per worker thread rather than
-// constructing a fresh one on every `catpor` enforcement.
+// Fill `buf` from the default provider's CSPRNG. An RNG failure surfaces
+// as an error, which `enforce_catpor` treats as a rejection (fail closed).
 #[cfg(feature = "moqt")]
 fn catpor_fill(buf: &mut [u8]) -> Result<(), CatError> {
-    use ring::rand::SecureRandom;
-    thread_local! {
-        static RNG: ring::rand::SystemRandom = ring::rand::SystemRandom::new();
-    }
-    RNG.with(|rng| rng.fill(buf))
-        .map_err(|_| CatError::KeyOperationFailed("RNG failed".to_string()))
+    crate::crypto::default_provider().fill_random(buf)
 }
 
 /// Enforce the catpor (probability of rejection) claim.

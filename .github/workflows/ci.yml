@@ -48,7 +48,9 @@ jobs:
       run: cargo fmt --all -- --check
 
     - name: Run clippy
-      run: cargo clippy --locked --all-targets --all-features -- -D warnings
+      # Every feature except `boringssl`, which needs a C toolchain + cmake
+      # and is covered on Linux/macOS by the `boringssl` job below.
+      run: cargo clippy --locked --all-targets --features builtin-trie,qp-trie,moqt,async,tokio -- -D warnings
 
     - name: Build
       run: cargo build --locked --verbose
@@ -96,6 +98,40 @@ jobs:
 
     - name: Clippy with features '${{ matrix.features }}'
       run: cargo clippy --locked --no-default-features --features "${{ matrix.features }}" -- -D warnings
+
+  boringssl:
+    name: BoringSSL provider (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+    - name: Install Rust
+      uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+
+    - name: Install build dependencies (Linux)
+      if: runner.os == 'Linux'
+      run: sudo apt-get update && sudo apt-get install -y cmake clang libclang-dev
+
+    - name: Install build dependencies (macOS)
+      if: runner.os == 'macOS'
+      run: brew list cmake >/dev/null 2>&1 || brew install cmake
+
+    - name: Clippy (all features, incl. boringssl)
+      run: cargo clippy --locked --all-targets --all-features -- -D warnings
+
+    - name: Test with BoringSSL as default provider
+      run: cargo test --locked --features boringssl
+
+    - name: Test all features
+      run: cargo test --locked --all-features
+
+    - name: Vectors stay reproducible under boringssl
+      run: |
+        cargo run --locked --bin generate-test-vectors --features moqt,boringssl -- --emit draft-md --out /tmp/draft_appendix_a.md
+        cargo run --locked --bin generate-test-vectors --features moqt -- --verify --from-file /tmp/draft_appendix_a.md
 
   clippy-no-features:
     name: Clippy (no default features)
@@ -145,9 +181,10 @@ jobs:
         components: miri
 
     - name: Run Miri on crypto-free modules
-      # Miri is an abstract interpreter and cannot execute the C FFI
-      # symbols `ring` links (OPENSSL_cpuid_setup et al.), so any test
-      # that exercises SHA-256 / ES256 / random-byte paths aborts.
+      # Miri is an abstract interpreter and cannot execute C FFI, so the
+      # `boringssl` provider is excluded and the default RustCrypto
+      # provider (pure Rust) is used. The OS RNG and the slow bignum
+      # paths still make crypto-heavy tests impractical under Miri.
       # Restrict Miri to the pure-Rust modules where it actually
       # catches UB — CBOR / URI / MOQT / claims / structured-header /
       # response / geo parsing and matching — and let clippy + the
@@ -157,7 +194,7 @@ jobs:
       # SystemTime::now() where those paths appear transitively;
       # isolation is the wrong bar for a Stacked/Tree Borrows check.
       run: >
-        cargo +nightly miri test --lib --all-features --
+        cargo +nightly miri test --lib --features builtin-trie,qp-trie,moqt,async,tokio --
         uri:: structured_header:: response:: geo:: moqt:: claims::
       env:
         MIRIFLAGS: -Zmiri-strict-provenance -Zmiri-disable-isolation
@@ -170,6 +207,9 @@ jobs:
 
     - name: Install Rust
       uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+
+    - name: Install BoringSSL build dependencies
+      run: sudo apt-get update && sudo apt-get install -y cmake clang libclang-dev
 
     - name: Run doc tests
       run: cargo test --locked --doc --all-features
@@ -212,6 +252,9 @@ jobs:
 
     - name: Install cargo-tarpaulin
       run: cargo install --locked cargo-tarpaulin@0.31.5
+
+    - name: Install BoringSSL build dependencies
+      run: sudo apt-get update && sudo apt-get install -y cmake clang libclang-dev
 
     - name: Generate code coverage
       run: cargo tarpaulin --locked --verbose --all-features --workspace --timeout 120 --out xml

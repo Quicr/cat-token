@@ -49,11 +49,19 @@ fn es256_signing_key() -> SigningKey {
 }
 
 fn es256_algorithm() -> Es256Algorithm {
-    let signing_key = es256_signing_key();
-    let verifying_key = p256::ecdsa::VerifyingKey::from(&signing_key);
-    // We need to construct with both keys for signing
-    // Use the internal constructor pattern
-    Es256Algorithm::from_key_pair(signing_key, verifying_key)
+    use p256::pkcs8::EncodePrivateKey;
+    // Vectors must be byte-reproducible, which requires RFC 6979
+    // deterministic ECDSA. Pin RustCrypto explicitly: BoringSSL (the
+    // default under `--features boringssl`) hedges nonces with fresh
+    // entropy, which is valid but not reproducible.
+    let der = es256_signing_key()
+        .to_pkcs8_der()
+        .expect("fixed test key encodes as PKCS#8");
+    Es256Algorithm::from_private_key_der_with_provider(
+        der.as_bytes(),
+        &cat_token::crypto::RUST_CRYPTO,
+    )
+    .expect("fixed test key loads")
 }
 
 struct CoseComponents {

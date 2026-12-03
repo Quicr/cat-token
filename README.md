@@ -26,6 +26,7 @@ cargo add cat-token
 - MOQT-specific claims: namespace/track authorization with binary matching
 - DPoP (Demonstrating Proof-of-Possession) — CWT profile (draft-nandakumar-moq-generic-dpop-proof-00) and RFC 9449 JWT compact form
 - Cryptographic algorithms: HMAC-SHA256, ES256, PS256
+- Pluggable crypto backend: RustCrypto (default) or BoringSSL (`boringssl` feature); new libraries plug in via the `CryptoProvider` trait (see [docs/CRYPTO-PROVIDERS.md](docs/CRYPTO-PROVIDERS.md))
 - COSE_Encrypt0 encryption (AES-128-GCM, AES-256-GCM)
 - URI and header matching with exact, prefix, suffix, contains, regex (POSIX ERE), SHA-256, and SHA-512/256 match types
 - Geographic claims: coordinates (catgeocoord), geohash, altitude, ISO 3166 region codes
@@ -46,6 +47,9 @@ cargo build --release
 
 # Build without MOQT (generic CAT only)
 cargo build --release --no-default-features --features builtin-trie
+
+# Run all crypto on BoringSSL (needs cmake, a C/C++ compiler, and libclang)
+cargo build --release --features boringssl
 ```
 
 ## Feature Flags
@@ -55,6 +59,9 @@ cargo build --release --no-default-features --features builtin-trie
 | `moqt` | Yes | MOQT-specific claims, scopes, and DPoP validation |
 | `builtin-trie` | Yes | Built-in trie for URI pattern matching |
 | `qp-trie` | No | Use qp-trie crate instead of built-in trie |
+| `async` | No | Async JTI store / replay guard / validator surface |
+| `tokio` | No | `authorize_offloaded` via `tokio::task::spawn_blocking` |
+| `boringssl` | No | BoringSSL ([cloudflare/boring](https://github.com/cloudflare/boring)) as the default crypto provider |
 
 For generic CAT tokens without MOQT, disable the `moqt` feature. See [`examples/generic_cat.rs`](examples/generic_cat.rs) for usage.
 

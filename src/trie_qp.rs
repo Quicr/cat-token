@@ -345,16 +345,8 @@ impl UriMatcher {
         }
 
         // Check hash match (compare bytes directly for efficiency)
-        let uri_hash = crate::crypto::hash_sha256(uri.as_bytes());
-        // SHA-256 always produces exactly 32 bytes
-        let uri_hash_array: [u8; 32] = uri_hash
-            .try_into()
-            .expect("SHA-256 always produces 32 bytes");
-        if self.hash_patterns.contains_key(&uri_hash_array) {
-            return true;
-        }
-
-        false
+        let uri_hash = crate::crypto::default_provider().sha256(uri.as_bytes());
+        self.hash_patterns.contains_key(&uri_hash)
     }
 
     /// Return a label (`"exact:"`, `"prefix:"`, `"suffix:"`, `"regex:"`,
@@ -385,12 +377,8 @@ impl UriMatcher {
         }
 
         // Check hash match (compare bytes directly for efficiency)
-        let uri_hash = crate::crypto::hash_sha256(uri.as_bytes());
-        // SHA-256 always produces exactly 32 bytes
-        let uri_hash_array: [u8; 32] = uri_hash
-            .try_into()
-            .expect("SHA-256 always produces 32 bytes");
-        if let Some(pattern) = self.hash_patterns.get(&uri_hash_array) {
+        let uri_hash = crate::crypto::default_provider().sha256(uri.as_bytes());
+        if let Some(pattern) = self.hash_patterns.get(&uri_hash) {
             matches.push(format!("hash:{}", pattern));
         }
 
