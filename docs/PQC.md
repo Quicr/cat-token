@@ -134,7 +134,7 @@ Points that matter for cat-token:
 | Fail-closed policy | Exact signature and key lengths per parameter set (3309/1952 B, 4627/2592 B); canonical encodings only; key↔alg and key↔parameter-set binding; verify-only keys can't sign |
 | Explicit relay opt-in | `-49`/`-50` is only accepted by a decoder holding a key of that parameter set; `AdmissionPolicy` pins the set |
 | Key hygiene | Seed and expanded key zeroized on drop on both providers (the BoringSSL path wipes the full ~24 KiB expanded key, which `boring` itself does not) |
-| Assurance | RFC 9881 example key KAT on both providers, cross-provider interop, pinned deterministic signature, tamper/length/confusion checks (see CRYPTO-PROVIDERS.md §9) |
+| Assurance | Wycheproof ML-DSA verify and sign-seed vectors (451 + 201) on both providers, RFC 9881 example key KAT, cross-provider interop, pinned deterministic signature, tamper/length/confusion checks (see CRYPTO-PROVIDERS.md §9) |
 | Pluggable backends | Any `CryptoProvider` can add ML-DSA by implementing `SignatureAlgorithm::MlDsa65` / `MlDsa87` and passing `crypto::conformance` |
 
 ### Migration recipe
@@ -210,7 +210,6 @@ Points that matter for cat-token:
 | ML-DSA DPoP proofs (JWK AKP key type, RFC 9964 §5) | Medium: JWK parsing, thumbprints, DPoP alg allow-list | Clients with PQ keys |
 | Composite ML-DSA-65-ES256 | Medium: composite encoding per draft | draft-ietf-jose-pq-composite-sigs reaching IESG |
 | FIPS build (`boring/fips`) | Medium: FIPS BoringSSL toolchain in CI | Compliance requirement |
-| Wycheproof/ACVP ML-DSA vectors in-tree | Small | Next hardening pass |
 | CAT-4-MOQT profile registration of -49 / -50 | Spec work | Working-group consensus |
 
 ---

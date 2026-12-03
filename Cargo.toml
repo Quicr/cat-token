@@ -18,6 +18,8 @@ exclude = [
     "code_analysis.*",
     "SECURITY-AUDIT.md",
     ".github/",
+    # ~6 MB of Wycheproof ML-DSA vectors, only read by the repo's tests.
+    "tests/test_data/wycheproof/",
 ]
 
 [dependencies]

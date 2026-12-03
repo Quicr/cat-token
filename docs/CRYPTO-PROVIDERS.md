@@ -441,6 +441,7 @@ should install the library's build dependencies, then run
 | `tests/test_crypto_provider_e2e.rs` | Issuer → relay flows across every provider pair (§7.4) and COSE_Encrypt0 |
 | `tests/test_crypto_provider_install.rs` | Installs a counting provider and drives the public API end to end. Asserts that every primitive (both digests, HMAC, RNG, key generation and import, sign, verify, AEAD seal and open) reaches the installed provider, so no code path bypasses it |
 | `tests/test_crypto_pqc.rs` | `pqc` only: RFC 9881 example key on every provider, pinned deterministic RustCrypto signature verified by every provider, ML-DSA-65 and ML-DSA-87 issuer → relay flows across provider pairs with bit-flip tampering, wrong key, ML-DSA↔ES256 and 65↔87 confusion, `AdmissionPolicy` allow-listing, resolver flow, length/encoding/PEM-label policy |
+| `tests/test_crypto_wycheproof.rs` | `pqc` only: Wycheproof ML-DSA-65/87 `verify` and `sign_seed` vectors on every provider (see §9, Assurance) |
 | `tests/test_vectors.rs` | Published vectors reproduce byte for byte (pinned to RustCrypto); default-provider ES256 output verifies under the vector key |
 
 Run the full matrix locally:
@@ -612,5 +613,16 @@ implementation should build with `pqc,boringssl`.
 - The RustCrypto deterministic signature over a fixed message is pinned
   for each parameter set, so a dependency upgrade that changes output
   fails CI.
-- Not yet covered: an ACVP/Wycheproof sigVer vector file in-tree. The
-  upstream crates run those suites.
+- **Wycheproof** (C2SP, vendored in `tests/test_data/wycheproof/` with
+  blob hashes): all 451 ML-DSA-65/87 verification vectors run through
+  the public `MlDsa*Algorithm` API on every provider. That covers
+  infinity-norm violations, malformed hint encodings, boundary and
+  many-step cases, wrong lengths and zero public keys. Context-bound
+  signatures must be rejected by the empty-context API. From the
+  `sign_seed` files, both providers reproduce every published public key
+  from its seed, and our PKCS#8 encoder matches Wycheproof's byte for
+  byte. Wrong-length seeds are refused. RustCrypto reproduces every
+  deterministic empty-context signature exactly. BoringSSL, which signs
+  hedged, verifies them. Vectors that exist only as external-μ or with an
+  explicit `rnd` are out of reach of a message-level API and are
+  skipped.
