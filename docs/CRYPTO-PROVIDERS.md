@@ -11,7 +11,7 @@ crate changes.
 |---|---|---|---|
 | `RustCryptoProvider` | always compiled | `p256`, `rsa`, `sha2`, `hmac`, `aes-gcm`, `getrandom` | default |
 | `BoringSslProvider` | `boringssl` | BoringSSL via [`cloudflare/boring`](https://github.com/cloudflare/boring) 5.6 | default when the feature is on |
-| mbedTLS, CiscoSSL, HSM/PKCS#11, … | — | — | see [Writing a provider](#writing-a-provider) |
+| mbedTLS, CiscoSSL, HSM/PKCS#11, … | — | — | see [Writing a provider](#7-writing-a-provider) |
 
 ---
 
