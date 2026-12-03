@@ -20,6 +20,7 @@ exclude = [
     ".github/",
     # ~6 MB of Wycheproof ML-DSA vectors, only read by the repo's tests.
     "tests/test_data/wycheproof/",
+    "tests/test_crypto_wycheproof.rs",
 ]
 
 [dependencies]
