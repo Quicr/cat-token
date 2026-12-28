@@ -2,28 +2,34 @@
 
 use cat_token::*;
 
-fn encode_with_crs_tag(claim_key: i64, crs_id: u64, inner_value: ciborium::Value) -> Vec<u8> {
-    let map = ciborium::Value::Map(vec![(
-        ciborium::Value::Integer(claim_key.into()),
-        ciborium::Value::Tag(
+fn encode_with_crs_tag(
+    claim_key: i64,
+    crs_id: u64,
+    inner_value: cat_token::cbor::Value,
+) -> Vec<u8> {
+    let map = cat_token::cbor::Value::Map(vec![(
+        cat_token::cbor::Value::Integer(claim_key.into()),
+        cat_token::cbor::Value::Tag(
             279,
-            Box::new(ciborium::Value::Array(vec![
-                ciborium::Value::Integer(crs_id.into()),
+            Box::new(cat_token::cbor::Value::Array(vec![
+                cat_token::cbor::Value::Integer(crs_id.into()),
                 inner_value,
             ])),
         ),
     )]);
     let mut buf = Vec::new();
-    ciborium::ser::into_writer(&map, &mut buf).unwrap();
+    cat_token::cbor::to_vec_in_order(&map)
+        .map(|v| buf.extend_from_slice(&v))
+        .unwrap();
     buf
 }
 
 #[test]
 fn test_catgeocoord_with_wgs84_crs_wrapper() {
-    let coord_array = ciborium::Value::Array(vec![ciborium::Value::Array(vec![
-        ciborium::Value::Float(37.7749),
-        ciborium::Value::Float(-122.4194),
-        ciborium::Value::Integer(500.into()),
+    let coord_array = cat_token::cbor::Value::Array(vec![cat_token::cbor::Value::Array(vec![
+        cat_token::cbor::Value::Float(37.7749),
+        cat_token::cbor::Value::Float(-122.4194),
+        cat_token::cbor::Value::Integer(500.into()),
     ])]);
 
     let cbor = encode_with_crs_tag(CLAIM_CATGEOCOORD, 0, coord_array);
@@ -38,10 +44,10 @@ fn test_catgeocoord_with_wgs84_crs_wrapper() {
 
 #[test]
 fn test_catgeocoord_rejects_unsupported_crs() {
-    let coord_array = ciborium::Value::Array(vec![ciborium::Value::Array(vec![
-        ciborium::Value::Float(37.7749),
-        ciborium::Value::Float(-122.4194),
-        ciborium::Value::Integer(500.into()),
+    let coord_array = cat_token::cbor::Value::Array(vec![cat_token::cbor::Value::Array(vec![
+        cat_token::cbor::Value::Float(37.7749),
+        cat_token::cbor::Value::Float(-122.4194),
+        cat_token::cbor::Value::Integer(500.into()),
     ])]);
 
     let cbor = encode_with_crs_tag(CLAIM_CATGEOCOORD, 99, coord_array);
@@ -57,7 +63,7 @@ fn test_catgeocoord_rejects_unsupported_crs() {
 
 #[test]
 fn test_geohash_with_wgs84_crs_wrapper() {
-    let geohash_val = ciborium::Value::Text("9q8yyk".to_string());
+    let geohash_val = cat_token::cbor::Value::Text("9q8yyk".to_string());
     let cbor = encode_with_crs_tag(CLAIM_GEOHASH, 0, geohash_val);
     let token = Cwt::decode_payload(&cbor).unwrap();
 
@@ -66,9 +72,9 @@ fn test_geohash_with_wgs84_crs_wrapper() {
 
 #[test]
 fn test_geohash_array_with_crs_wrapper() {
-    let geohash_arr = ciborium::Value::Array(vec![
-        ciborium::Value::Text("9q8yyk".to_string()),
-        ciborium::Value::Text("dr5regw".to_string()),
+    let geohash_arr = cat_token::cbor::Value::Array(vec![
+        cat_token::cbor::Value::Text("9q8yyk".to_string()),
+        cat_token::cbor::Value::Text("dr5regw".to_string()),
     ]);
     let cbor = encode_with_crs_tag(CLAIM_GEOHASH, 0, geohash_arr);
     let token = Cwt::decode_payload(&cbor).unwrap();
@@ -81,7 +87,7 @@ fn test_geohash_array_with_crs_wrapper() {
 
 #[test]
 fn test_geohash_rejects_unsupported_crs() {
-    let geohash_val = ciborium::Value::Text("9q8yyk".to_string());
+    let geohash_val = cat_token::cbor::Value::Text("9q8yyk".to_string());
     let cbor = encode_with_crs_tag(CLAIM_GEOHASH, 1, geohash_val);
     let result = Cwt::decode_payload(&cbor);
     assert!(result.is_err());
@@ -89,9 +95,9 @@ fn test_geohash_rejects_unsupported_crs() {
 
 #[test]
 fn test_catgeoalt_with_wgs84_crs_wrapper() {
-    let alt_arr = ciborium::Value::Array(vec![
-        ciborium::Value::Float(100.5),
-        ciborium::Value::Float(5.0),
+    let alt_arr = cat_token::cbor::Value::Array(vec![
+        cat_token::cbor::Value::Float(100.5),
+        cat_token::cbor::Value::Float(5.0),
     ]);
     let cbor = encode_with_crs_tag(CLAIM_CATGEOALT, 0, alt_arr);
     let token = Cwt::decode_payload(&cbor).unwrap();
@@ -103,9 +109,9 @@ fn test_catgeoalt_with_wgs84_crs_wrapper() {
 
 #[test]
 fn test_catgeoalt_rejects_unsupported_crs() {
-    let alt_arr = ciborium::Value::Array(vec![
-        ciborium::Value::Float(100.5),
-        ciborium::Value::Float(5.0),
+    let alt_arr = cat_token::cbor::Value::Array(vec![
+        cat_token::cbor::Value::Float(100.5),
+        cat_token::cbor::Value::Float(5.0),
     ]);
     let cbor = encode_with_crs_tag(CLAIM_CATGEOALT, 42, alt_arr);
     let result = Cwt::decode_payload(&cbor);
@@ -127,12 +133,17 @@ fn test_catgeocoord_without_crs_wrapper_still_works() {
 #[test]
 fn test_crs_wrapper_invalid_structure() {
     // tag 279 wrapping a non-array
-    let map = ciborium::Value::Map(vec![(
-        ciborium::Value::Integer(CLAIM_CATGEOCOORD.into()),
-        ciborium::Value::Tag(279, Box::new(ciborium::Value::Text("bad".to_string()))),
+    let map = cat_token::cbor::Value::Map(vec![(
+        cat_token::cbor::Value::Integer(CLAIM_CATGEOCOORD.into()),
+        cat_token::cbor::Value::Tag(
+            279,
+            Box::new(cat_token::cbor::Value::Text("bad".to_string())),
+        ),
     )]);
     let mut buf = Vec::new();
-    ciborium::ser::into_writer(&map, &mut buf).unwrap();
+    cat_token::cbor::to_vec_in_order(&map)
+        .map(|v| buf.extend_from_slice(&v))
+        .unwrap();
 
     let result = Cwt::decode_payload(&buf);
     assert!(result.is_err());

@@ -956,24 +956,23 @@ fn encode_protected_header(algorithm: &dyn CryptographicAlgorithm) -> Result<Vec
         typ: cwt.header.typ.clone(),
     };
 
-    let mut header_map = std::collections::BTreeMap::new();
-    header_map.insert(1i64, ciborium::Value::Integer(header.alg.into()));
+    let mut entries = vec![(
+        crate::cbor::Value::Integer(1.into()),
+        crate::cbor::Value::Integer(header.alg.into()),
+    )];
     if let Some(ref kid) = header.kid {
-        header_map.insert(4i64, ciborium::Value::Text(kid.clone()));
+        entries.push((
+            crate::cbor::Value::Integer(4.into()),
+            crate::cbor::Value::Text(kid.clone()),
+        ));
     }
     if let Some(ref typ) = header.typ {
-        header_map.insert(16i64, ciborium::Value::Text(typ.clone()));
+        entries.push((
+            crate::cbor::Value::Integer(16.into()),
+            crate::cbor::Value::Text(typ.clone()),
+        ));
     }
-
-    let cbor_map: Vec<(ciborium::Value, ciborium::Value)> = header_map
-        .into_iter()
-        .map(|(k, v)| (ciborium::Value::Integer(k.into()), v))
-        .collect();
-
-    let mut buffer = Vec::new();
-    ciborium::ser::into_writer(&ciborium::Value::Map(cbor_map), &mut buffer)
-        .map_err(|e| CatError::InvalidCbor(e.to_string()))?;
-    Ok(buffer)
+    crate::cbor::to_vec(&crate::cbor::Value::Map(entries))
 }
 
 /// Encode a CatToken as COSE_Sign1 (tag 18) or COSE_Mac0 (tag 17) CBOR bytes
@@ -1001,21 +1000,41 @@ pub fn encode_token(
         COSE_TAG_SIGN1
     };
 
-    // COSE_Sign1 = [protected, unprotected, payload, signature]
-    // COSE_Mac0  = [protected, unprotected, payload, tag]
-    let cose_array = ciborium::Value::Array(vec![
-        ciborium::Value::Bytes(header_cbor),
-        ciborium::Value::Map(vec![]), // unprotected header (empty)
-        ciborium::Value::Bytes(payload_cbor),
-        ciborium::Value::Bytes(signature),
-    ]);
+    Ok(write_cose_envelope(
+        tag,
+        &header_cbor,
+        &payload_cbor,
+        &signature,
+    ))
+}
 
-    let tagged = ciborium::Value::Tag(tag, Box::new(cose_array));
-    let mut buffer = Vec::new();
-    ciborium::ser::into_writer(&tagged, &mut buffer)
-        .map_err(|e| CatError::InvalidCbor(e.to_string()))?;
-
-    Ok(buffer)
+/// Serialize `tag([protected, {}, payload, signature])` — COSE_Sign1 or
+/// COSE_Mac0 with an empty unprotected header — into one exact-size buffer.
+pub(crate) fn write_cose_envelope(
+    tag: u64,
+    protected: &[u8],
+    payload: &[u8],
+    signature: &[u8],
+) -> Vec<u8> {
+    use crate::cbor::head_len;
+    let size = head_len(tag)
+        + 1
+        + head_len(protected.len() as u64)
+        + protected.len()
+        + 1
+        + head_len(payload.len() as u64)
+        + payload.len()
+        + head_len(signature.len() as u64)
+        + signature.len();
+    let mut out = Vec::with_capacity(size);
+    crate::cbor::write_tag(&mut out, tag);
+    crate::cbor::write_array_header(&mut out, 4);
+    crate::cbor::write_bytes(&mut out, protected);
+    out.push(0xa0); // unprotected header: empty map
+    crate::cbor::write_bytes(&mut out, payload);
+    crate::cbor::write_bytes(&mut out, signature);
+    debug_assert_eq!(out.len(), size);
+    out
 }
 
 /// Encode a CatToken and return it as a base64url string for text transport.
@@ -1208,7 +1227,7 @@ impl<'a> Decoder<'a> {
                 // wrong key is selected, signature verification below
                 // rejects the token, and if the right key is selected the
                 // full decoder re-parses `iss` for downstream validation.
-                let peeked_issuer = crate::cwt::peek_issuer(&envelope.payload_cbor)?;
+                let peeked_issuer = crate::cwt::peek_issuer(envelope.payload_cbor)?;
                 let hint = crate::key_resolver::KeyHint {
                     algorithm_id: envelope.header_alg,
                     kid: envelope.header_kid.clone(),
@@ -1222,50 +1241,33 @@ impl<'a> Decoder<'a> {
     }
 }
 
-struct ParsedCoseEnvelope {
+struct ParsedCoseEnvelope<'a> {
     tag: u64,
-    header_cbor: Vec<u8>,
-    payload_cbor: Vec<u8>,
-    signature: Vec<u8>,
+    header_cbor: &'a [u8],
+    payload_cbor: &'a [u8],
+    signature: &'a [u8],
     header_alg: i64,
     header_kid: Option<Vec<u8>>,
 }
 
-fn parse_cose_envelope(cose_bytes: &[u8]) -> Result<ParsedCoseEnvelope, CatError> {
+fn parse_cose_envelope(cose_bytes: &[u8]) -> Result<ParsedCoseEnvelope<'_>, CatError> {
+    use crate::cbor::{Decoder, structure_err};
+
     if cose_bytes.len() > MAX_TOKEN_SIZE {
         return Err(CatError::InvalidTokenFormat);
     }
 
-    let mut cursor = std::io::Cursor::new(cose_bytes);
-    let value: ciborium::Value = ciborium::de::from_reader_with_recursion_limit(
-        &mut cursor,
-        crate::cwt::CBOR_MAX_RECURSION_DEPTH,
-    )
-    .map_err(|e| CatError::InvalidCbor(e.to_string()))?;
-    if (cursor.position() as usize) < cose_bytes.len() {
-        return Err(CatError::InvalidCbor(format!(
-            "Trailing bytes after COSE envelope: {} unconsumed bytes",
-            cose_bytes.len() - cursor.position() as usize
-        )));
+    // tag([protected: bstr, unprotected: map, payload: bstr, signature: bstr]),
+    // read in place: the three byte strings borrow from `cose_bytes`.
+    let mut d = Decoder::new(cose_bytes);
+    let tag = d.tag().map_err(structure_err)?;
+    if tag != COSE_TAG_SIGN1 && tag != COSE_TAG_MAC0 {
+        return Err(CatError::InvalidTokenFormat);
     }
-
-    let (tag, arr) = match value {
-        ciborium::Value::Tag(tag, inner) => {
-            if tag != COSE_TAG_SIGN1 && tag != COSE_TAG_MAC0 {
-                return Err(CatError::InvalidTokenFormat);
-            }
-            match *inner {
-                ciborium::Value::Array(a) if a.len() == 4 => (tag, a),
-                _ => return Err(CatError::InvalidTokenFormat),
-            }
-        }
-        _ => return Err(CatError::InvalidTokenFormat),
-    };
-
-    let header_cbor = match &arr[0] {
-        ciborium::Value::Bytes(b) => b.clone(),
-        _ => return Err(CatError::InvalidTokenFormat),
-    };
+    if d.array_len().map_err(structure_err)? != 4 {
+        return Err(CatError::InvalidTokenFormat);
+    }
+    let header_cbor = d.bytes().map_err(structure_err)?;
 
     // RFC 9052 §3: the COSE unprotected header is always a CBOR map
     // (empty for tokens that carry no unprotected fields). A `bstr`
@@ -1275,23 +1277,17 @@ fn parse_cose_envelope(cose_bytes: &[u8]) -> Result<ParsedCoseEnvelope, CatError
     // string past the parser and later confuse a re-encoder that
     // round-trips the envelope back onto the wire. Rejecting fails
     // early and matches the RFC 9052 profile literally.
-    match &arr[1] {
-        ciborium::Value::Map(_) => {}
-        _ => {
-            return Err(CatError::InvalidTokenFormat);
-        }
+    if d.peek_major() != Some(5) {
+        return Err(CatError::InvalidTokenFormat);
     }
+    d.skip(2, crate::cwt::CBOR_MAX_RECURSION_DEPTH)
+        .map_err(structure_err)?;
 
-    let payload_cbor = match &arr[2] {
-        ciborium::Value::Bytes(b) => b.clone(),
-        _ => return Err(CatError::InvalidTokenFormat),
-    };
-    let signature = match &arr[3] {
-        ciborium::Value::Bytes(b) => b.clone(),
-        _ => return Err(CatError::InvalidTokenFormat),
-    };
+    let payload_cbor = d.bytes().map_err(structure_err)?;
+    let signature = d.bytes().map_err(structure_err)?;
+    d.finish()?;
 
-    let (header_alg, header_kid) = extract_header_info(&header_cbor)?;
+    let (header_alg, header_kid) = extract_header_info(header_cbor)?;
 
     Ok(ParsedCoseEnvelope {
         tag,
@@ -1304,7 +1300,7 @@ fn parse_cose_envelope(cose_bytes: &[u8]) -> Result<ParsedCoseEnvelope, CatError
 }
 
 fn verify_and_decode(
-    envelope: &ParsedCoseEnvelope,
+    envelope: &ParsedCoseEnvelope<'_>,
     algorithm: &dyn CryptographicAlgorithm,
     limits: &CwtLimits,
     serialized: Vec<u8>,
@@ -1327,10 +1323,10 @@ fn verify_and_decode(
     }
 
     let signing_input =
-        crate::crypto::create_signing_input(&envelope.header_cbor, &envelope.payload_cbor, alg_id)?;
-    algorithm.verify(&signing_input, &envelope.signature)?;
+        crate::crypto::create_signing_input(envelope.header_cbor, envelope.payload_cbor, alg_id)?;
+    algorithm.verify(&signing_input, envelope.signature)?;
 
-    let token = Cwt::decode_payload_with_limits(&envelope.payload_cbor, limits)?;
+    let token = Cwt::decode_payload_with_limits(envelope.payload_cbor, limits)?;
     let header = TokenHeader {
         algorithm_id: envelope.header_alg,
         kid: envelope.header_kid.clone(),
@@ -1344,21 +1340,17 @@ fn verify_and_decode(
 }
 
 fn extract_header_info(header_cbor: &[u8]) -> Result<(i64, Option<Vec<u8>>), CatError> {
-    let value: ciborium::Value = ciborium::de::from_reader_with_recursion_limit(
-        header_cbor,
-        crate::cwt::CBOR_MAX_RECURSION_DEPTH,
-    )
-    .map_err(|e| CatError::InvalidCbor(e.to_string()))?;
+    let value = crate::cbor::from_slice(header_cbor)?;
 
     let map = match value {
-        ciborium::Value::Map(m) => m,
+        crate::cbor::Value::Map(m) => m,
         _ => return Err(CatError::InvalidTokenFormat),
     };
 
     let mut found_alg: Option<i64> = None;
     let mut found_kid: Option<Vec<u8>> = None;
     for (key, val) in &map {
-        if let ciborium::Value::Integer(k) = key {
+        if let crate::cbor::Value::Integer(k) = key {
             let k_i64: i64 = (*k).try_into().map_err(|_| CatError::InvalidTokenFormat)?;
             match k_i64 {
                 1 => {
@@ -1367,7 +1359,7 @@ fn extract_header_info(header_cbor: &[u8]) -> Result<(i64, Option<Vec<u8>>), Cat
                             "Duplicate alg in protected header".to_string(),
                         ));
                     }
-                    if let ciborium::Value::Integer(alg) = val {
+                    if let crate::cbor::Value::Integer(alg) = val {
                         found_alg = Some(
                             (*alg)
                                 .try_into()
@@ -1380,8 +1372,8 @@ fn extract_header_info(header_cbor: &[u8]) -> Result<(i64, Option<Vec<u8>>), Cat
                     }
                 }
                 4 => match val {
-                    ciborium::Value::Bytes(b) => found_kid = Some(b.clone()),
-                    ciborium::Value::Text(s) => found_kid = Some(s.as_bytes().to_vec()),
+                    crate::cbor::Value::Bytes(b) => found_kid = Some(b.clone()),
+                    crate::cbor::Value::Text(s) => found_kid = Some(s.as_bytes().to_vec()),
                     _ => {}
                 },
                 _ => {}
@@ -1438,11 +1430,8 @@ mod tests {
         let depth = crate::cwt::CBOR_MAX_RECURSION_DEPTH + 5;
         let mut bytes: Vec<u8> = vec![0x81; depth];
         bytes.push(0x00);
-        let mut cursor = std::io::Cursor::new(&bytes[..]);
-        let res: Result<ciborium::Value, _> = ciborium::de::from_reader_with_recursion_limit(
-            &mut cursor,
-            crate::cwt::CBOR_MAX_RECURSION_DEPTH,
-        );
+        let res =
+            crate::cbor::from_slice_with_max_depth(&bytes, crate::cwt::CBOR_MAX_RECURSION_DEPTH);
         assert!(
             res.is_err(),
             "decoder must refuse nesting past CBOR_MAX_RECURSION_DEPTH"

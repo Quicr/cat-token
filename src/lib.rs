@@ -14,6 +14,10 @@
 //! `cat_token::dpop::AuthorizationContext`. This keeps `cat_token::<Tab>`
 //! autocomplete focused on the API a first-time reader actually uses.
 //!
+//! All CBOR goes through [`cbor`], a strict codec that accepts only RFC
+//! 8949 §4.2.1 deterministic encodings, so an accepted token has exactly
+//! one byte representation.
+//!
 //! ## Feature profiles
 //!
 //! The default profile enables `builtin-trie` and `moqt` — the full
@@ -28,6 +32,7 @@
 
 #[cfg(feature = "async")]
 pub mod r#async;
+pub mod cbor;
 pub mod claims;
 pub mod crypto;
 pub mod cwt;

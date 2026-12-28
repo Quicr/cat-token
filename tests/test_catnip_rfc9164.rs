@@ -11,18 +11,18 @@ fn test_ipv4_address_uses_tag_52() {
     let cwt = Cwt::new(ALG_ES256, token);
     let payload = cwt.encode_payload().unwrap();
 
-    let value: ciborium::Value = ciborium::de::from_reader(payload.as_slice()).unwrap();
-    if let ciborium::Value::Map(map) = value {
+    let value: cat_token::cbor::Value = cat_token::cbor::from_slice(payload.as_slice()).unwrap();
+    if let cat_token::cbor::Value::Map(map) = value {
         for (k, v) in &map {
-            if let ciborium::Value::Integer(key_int) = k {
+            if let cat_token::cbor::Value::Integer(key_int) = k {
                 let key_val: i64 = (*key_int).try_into().unwrap();
                 if key_val == 311 {
                     // CLAIM_CATNIP
-                    if let ciborium::Value::Array(arr) = v {
+                    if let cat_token::cbor::Value::Array(arr) = v {
                         assert_eq!(arr.len(), 1);
-                        if let ciborium::Value::Tag(tag, inner) = &arr[0] {
+                        if let cat_token::cbor::Value::Tag(tag, inner) = &arr[0] {
                             assert_eq!(*tag, 52, "IPv4 address must use CBOR tag 52");
-                            if let ciborium::Value::Bytes(bytes) = inner.as_ref() {
+                            if let cat_token::cbor::Value::Bytes(bytes) = inner.as_ref() {
                                 assert_eq!(bytes.len(), 4, "IPv4 address must be 4 bytes");
                                 assert_eq!(bytes, &[192, 168, 1, 100]);
                             } else {
@@ -49,17 +49,17 @@ fn test_ipv6_address_uses_tag_54() {
     let cwt = Cwt::new(ALG_ES256, token);
     let payload = cwt.encode_payload().unwrap();
 
-    let value: ciborium::Value = ciborium::de::from_reader(payload.as_slice()).unwrap();
-    if let ciborium::Value::Map(map) = value {
+    let value: cat_token::cbor::Value = cat_token::cbor::from_slice(payload.as_slice()).unwrap();
+    if let cat_token::cbor::Value::Map(map) = value {
         for (k, v) in &map {
-            if let ciborium::Value::Integer(key_int) = k {
+            if let cat_token::cbor::Value::Integer(key_int) = k {
                 let key_val: i64 = (*key_int).try_into().unwrap();
                 if key_val == 311
-                    && let ciborium::Value::Array(arr) = v
+                    && let cat_token::cbor::Value::Array(arr) = v
                 {
-                    if let ciborium::Value::Tag(tag, inner) = &arr[0] {
+                    if let cat_token::cbor::Value::Tag(tag, inner) = &arr[0] {
                         assert_eq!(*tag, 54, "IPv6 address must use CBOR tag 54");
-                        if let ciborium::Value::Bytes(bytes) = inner.as_ref() {
+                        if let cat_token::cbor::Value::Bytes(bytes) = inner.as_ref() {
                             assert_eq!(bytes.len(), 16, "IPv6 address must be 16 bytes");
                         } else {
                             panic!("Inner value must be bstr");
@@ -82,24 +82,24 @@ fn test_ipv4_prefix_tagged_map() {
     let cwt = Cwt::new(ALG_ES256, token);
     let payload = cwt.encode_payload().unwrap();
 
-    let value: ciborium::Value = ciborium::de::from_reader(payload.as_slice()).unwrap();
-    if let ciborium::Value::Map(map) = value {
+    let value: cat_token::cbor::Value = cat_token::cbor::from_slice(payload.as_slice()).unwrap();
+    if let cat_token::cbor::Value::Map(map) = value {
         for (k, v) in &map {
-            if let ciborium::Value::Integer(key_int) = k {
+            if let cat_token::cbor::Value::Integer(key_int) = k {
                 let key_val: i64 = (*key_int).try_into().unwrap();
                 if key_val == 311
-                    && let ciborium::Value::Array(arr) = v
+                    && let cat_token::cbor::Value::Array(arr) = v
                 {
-                    if let ciborium::Value::Tag(tag, inner) = &arr[0] {
+                    if let cat_token::cbor::Value::Tag(tag, inner) = &arr[0] {
                         assert_eq!(*tag, 52, "IPv4 prefix must use CBOR tag 52");
-                        if let ciborium::Value::Map(prefix_map) = inner.as_ref() {
+                        if let cat_token::cbor::Value::Map(prefix_map) = inner.as_ref() {
                             assert_eq!(prefix_map.len(), 1);
                             let (k, v) = &prefix_map[0];
-                            if let ciborium::Value::Integer(prefix_len) = k {
+                            if let cat_token::cbor::Value::Integer(prefix_len) = k {
                                 let pl: i64 = (*prefix_len).try_into().unwrap();
                                 assert_eq!(pl, 8);
                             }
-                            if let ciborium::Value::Bytes(prefix_bytes) = v {
+                            if let cat_token::cbor::Value::Bytes(prefix_bytes) = v {
                                 assert_eq!(prefix_bytes.len(), 1, "/8 prefix needs 1 byte");
                                 assert_eq!(prefix_bytes[0], 10);
                             }
@@ -122,16 +122,16 @@ fn test_asn_is_bare_uint() {
     let cwt = Cwt::new(ALG_ES256, token);
     let payload = cwt.encode_payload().unwrap();
 
-    let value: ciborium::Value = ciborium::de::from_reader(payload.as_slice()).unwrap();
-    if let ciborium::Value::Map(map) = value {
+    let value: cat_token::cbor::Value = cat_token::cbor::from_slice(payload.as_slice()).unwrap();
+    if let cat_token::cbor::Value::Map(map) = value {
         for (k, v) in &map {
-            if let ciborium::Value::Integer(key_int) = k {
+            if let cat_token::cbor::Value::Integer(key_int) = k {
                 let key_val: i64 = (*key_int).try_into().unwrap();
                 if key_val == 311
-                    && let ciborium::Value::Array(arr) = v
+                    && let cat_token::cbor::Value::Array(arr) = v
                 {
                     assert!(
-                        matches!(&arr[0], ciborium::Value::Integer(_)),
+                        matches!(&arr[0], cat_token::cbor::Value::Integer(_)),
                         "ASN must be a bare unsigned integer, got {:?}",
                         arr[0]
                     );

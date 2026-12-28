@@ -8,10 +8,10 @@
 //! hostile input (recursion depth, map sizes, string lengths) so a malformed
 //! or adversarial token cannot exhaust resources.
 
+use crate::cbor::Value;
 use crate::claims::*;
 use crate::claims::{CatClaims, CoreClaims};
 use crate::{CatError, CatToken, GeoCoordinate};
-use ciborium::Value;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::net::IpAddr;
@@ -53,121 +53,39 @@ fn unwrap_crs_tag(value: Value) -> Result<Value, CatError> {
     }
 }
 
-fn validate_cbor_map_ordering_limited(
-    map: &[(Value, Value)],
-    max_depth: usize,
-) -> Result<(), CatError> {
-    validate_cbor_map_ordering_with_depth(map, 0, max_depth)
+/// Enforce [`CwtLimits`]' `max_nesting_depth` on a decoded claims map
+/// (the map itself is depth 0). Key order and uniqueness need no check
+/// here: the strict decoder in [`crate::cbor`] already guarantees both.
+fn validate_nesting_depth(map: &[(Value, Value)], max_depth: usize) -> Result<(), CatError> {
+    check_map_depth(map, 0, max_depth)
 }
 
-/// RFC 8949 §4.2.1 canonical ordering for integer keys.
-/// Major type 0 (unsigned/non-negative) sorts before major type 1 (negative).
-/// Within each group, keys sort by ascending absolute value.
-/// Correct order: 0, 1, 2, ..., -1, -2, -3, ...
-fn cbor_canonical_key_cmp(a: i64, b: i64) -> std::cmp::Ordering {
-    match (a >= 0, b >= 0) {
-        (true, true) => a.cmp(&b),
-        (false, false) => {
-            // Both negative: -1 < -2 < -3 in canonical order (smaller abs first)
-            // -1 has abs 1, -2 has abs 2, so compare absolute values ascending
-            b.cmp(&a) // reverse because more negative = larger abs
-        }
-        (true, false) => std::cmp::Ordering::Less, // non-negative before negative
-        (false, true) => std::cmp::Ordering::Greater,
-    }
+fn depth_error(max_depth: usize) -> CatError {
+    CatError::InvalidCbor(format!("CBOR nesting depth exceeds limit of {max_depth}"))
 }
 
-/// Canonical fingerprint for a CBOR key, used only for duplicate detection.
-/// Integers are represented natively; text/byte strings are tagged with major
-/// type; other types (float, bool, null) get their own bucket. This is
-/// intentionally distinct from any wire representation — its only job is to
-/// make "the same key twice" observable at every nesting level.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-enum KeyFingerprint {
-    Int(i128),
-    Text(String),
-    Bytes(Vec<u8>),
-    Other(&'static str),
-}
-
-fn key_fingerprint(v: &Value) -> Option<KeyFingerprint> {
-    match v {
-        Value::Integer(i) => Some(KeyFingerprint::Int(i128::from(*i))),
-        Value::Text(s) => Some(KeyFingerprint::Text(s.clone())),
-        Value::Bytes(b) => Some(KeyFingerprint::Bytes(b.clone())),
-        Value::Bool(_) => Some(KeyFingerprint::Other("bool")),
-        Value::Null => Some(KeyFingerprint::Other("null")),
-        Value::Float(_) => Some(KeyFingerprint::Other("float")),
-        // Arrays/maps/tags are not valid CBOR map keys in CTA-5007-B's profile
-        _ => None,
-    }
-}
-
-fn validate_cbor_map_ordering_with_depth(
-    map: &[(Value, Value)],
-    depth: usize,
-    max_depth: usize,
-) -> Result<(), CatError> {
+fn check_map_depth(map: &[(Value, Value)], depth: usize, max_depth: usize) -> Result<(), CatError> {
     if depth > max_depth {
-        return Err(CatError::InvalidCbor(format!(
-            "CBOR nesting depth exceeds limit of {max_depth}"
-        )));
+        return Err(depth_error(max_depth));
     }
-    let mut prev_key: Option<i64> = None;
-    let mut seen: std::collections::HashSet<KeyFingerprint> =
-        std::collections::HashSet::with_capacity(map.len());
-    for (key, value) in map {
-        // Detect duplicate map keys at every nesting depth, regardless of key type.
-        // RFC 8949 §4.2.2 forbids duplicate map keys in a validity-critical profile.
-        if let Some(fp) = key_fingerprint(key)
-            && !seen.insert(fp)
-        {
-            return Err(CatError::InvalidCbor("Duplicate map key".to_string()));
-        }
-        // Only enforce deterministic ordering on integer-keyed top-level maps.
-        // Nested claim structures (catif, catr, catnip, catdpop) may use
-        // arbitrary orderings.
-        if let Value::Integer(i) = key {
-            let k: i64 = (*i).try_into().unwrap_or(i64::MAX);
-            if let Some(prev) = prev_key
-                && cbor_canonical_key_cmp(k, prev) != std::cmp::Ordering::Greater
-            {
-                return Err(CatError::InvalidCbor(
-                    "Map keys not in deterministic order per RFC 8949 §4.2.1".to_string(),
-                ));
-            }
-            prev_key = Some(k);
-        }
-        validate_nested_maps_with_depth(value, depth + 1, max_depth)?;
+    for (_, value) in map {
+        check_value_depth(value, depth + 1, max_depth)?;
     }
     Ok(())
 }
 
-fn validate_nested_maps_with_depth(
-    value: &Value,
-    depth: usize,
-    max_depth: usize,
-) -> Result<(), CatError> {
+fn check_value_depth(value: &Value, depth: usize, max_depth: usize) -> Result<(), CatError> {
     if depth > max_depth {
-        return Err(CatError::InvalidCbor(format!(
-            "CBOR nesting depth exceeds limit of {max_depth}"
-        )));
+        return Err(depth_error(max_depth));
     }
     match value {
-        Value::Map(nested_map) => {
-            validate_cbor_map_ordering_with_depth(nested_map, depth, max_depth)?;
-        }
-        Value::Array(arr) => {
-            for item in arr {
-                validate_nested_maps_with_depth(item, depth + 1, max_depth)?;
-            }
-        }
-        Value::Tag(_, inner) => {
-            validate_nested_maps_with_depth(inner, depth + 1, max_depth)?;
-        }
-        _ => {}
+        Value::Map(map) => check_map_depth(map, depth, max_depth),
+        Value::Array(items) => items
+            .iter()
+            .try_for_each(|item| check_value_depth(item, depth + 1, max_depth)),
+        Value::Tag(_, inner) => check_value_depth(inner, depth + 1, max_depth),
+        _ => Ok(()),
     }
-    Ok(())
 }
 
 fn validate_float(f: f64, claim_name: &str) -> Result<(), CatError> {
@@ -259,33 +177,13 @@ fn decode_text_array(value: Value, context: &str) -> Result<Vec<String>, CatErro
     }
 }
 
-fn sort_integer_keyed_map(map: &mut [(Value, Value)]) {
-    map.sort_by(|(a, _), (b, _)| {
-        let a_key = match a {
-            Value::Integer(i) => (*i).try_into().unwrap_or(i64::MAX),
-            _ => i64::MAX,
-        };
-        let b_key = match b {
-            Value::Integer(i) => (*i).try_into().unwrap_or(i64::MAX),
-            _ => i64::MAX,
-        };
-        cbor_canonical_key_cmp(a_key, b_key)
-    });
-}
-
 fn encode_composite_claim(composite: &crate::claims::CompositeClaim) -> Result<Value, CatError> {
     let mut claim_sets = Vec::new();
     for cs in &composite.claims {
         match cs {
             crate::claims::ClaimSet::Token(token) => {
                 let cwt = Cwt::new(0, (**token).clone());
-                let encoded = cwt.encode_payload()?;
-                let value: Value = ciborium::de::from_reader_with_recursion_limit(
-                    encoded.as_slice(),
-                    CBOR_MAX_RECURSION_DEPTH,
-                )
-                .map_err(|e| CatError::InvalidCbor(e.to_string()))?;
-                claim_sets.push(value);
+                claim_sets.push(cwt.payload_value()?);
             }
             crate::claims::ClaimSet::Composite(nested) => {
                 let nested_claim_id = match nested.op {
@@ -579,8 +477,14 @@ impl Cwt {
         self
     }
 
-    /// Encode the payload claim set to canonical CBOR bytes.
+    /// Encode the payload claim set to deterministic CBOR bytes
+    /// (RFC 8949 §4.2.1).
     pub fn encode_payload(&self) -> Result<Vec<u8>, CatError> {
+        crate::cbor::to_vec(&self.payload_value()?)
+    }
+
+    /// The payload claim set as a CBOR map.
+    pub(crate) fn payload_value(&self) -> Result<Value, CatError> {
         let mut claims_map: BTreeMap<i64, Value> = BTreeMap::new();
 
         if let Some(ref iss) = self.payload.core.iss {
@@ -630,16 +534,14 @@ impl Cwt {
         }
 
         if let Some(ref catu) = self.payload.cat.catu {
-            let mut uri_map: Vec<(Value, Value)> = catu
+            let uri_map: Vec<(Value, Value)> = catu
                 .iter()
                 .map(|rule| {
-                    let mut match_map: Vec<(Value, Value)> =
+                    let match_map: Vec<(Value, Value)> =
                         rule.matches.iter().map(encode_match_value).collect();
-                    sort_integer_keyed_map(&mut match_map);
                     (Value::Integer(rule.component.into()), Value::Map(match_map))
                 })
                 .collect();
-            sort_integer_keyed_map(&mut uri_map);
             claims_map.insert(CLAIM_CATU, Value::Map(uri_map));
         }
 
@@ -657,9 +559,8 @@ impl Cwt {
             let header_map: Vec<(Value, Value)> = cath
                 .iter()
                 .map(|rule| {
-                    let mut match_map: Vec<(Value, Value)> =
+                    let match_map: Vec<(Value, Value)> =
                         rule.matches.iter().map(encode_match_value).collect();
-                    sort_integer_keyed_map(&mut match_map);
                     (Value::Text(rule.name.clone()), Value::Map(match_map))
                 })
                 .collect();
@@ -939,11 +840,7 @@ impl Cwt {
             .map(|(k, v)| (Value::Integer(k.into()), v))
             .collect();
 
-        let mut buffer = Vec::new();
-        ciborium::ser::into_writer(&Value::Map(cbor_map), &mut buffer)
-            .map_err(|e| CatError::InvalidCbor(e.to_string()))?;
-
-        Ok(buffer)
+        Ok(Value::Map(cbor_map))
     }
 }
 
@@ -1037,11 +934,10 @@ fn decode_namespace_match(value: &Value) -> Result<crate::claims::NamespaceMatch
 
 pub(crate) const DEFAULT_MAX_CBOR_PAYLOAD_SIZE: usize = 16 * 1024;
 
-/// Hard cap on ciborium's recursion depth. ciborium defaults to 256 which
-/// is large enough for a hostile encoder to burn considerable stack on
-/// deeply nested arrays/maps before we ever get a chance to reject on
-/// [`ValidationLimits`]. We clamp every decoder in the crate to this
-/// value, well above the 8-level nesting the profile actually permits.
+/// Hard cap on CBOR container nesting for every decoder in the crate, so a
+/// hostile encoder cannot burn stack on deeply nested arrays/maps before
+/// the claim-level [`CwtLimits`] apply. Well above the 8-level nesting the
+/// profile actually permits.
 pub(crate) const CBOR_MAX_RECURSION_DEPTH: usize = 32;
 pub(crate) const DEFAULT_MAX_MOQT_SCOPES: usize = 1000;
 pub(crate) const DEFAULT_MAX_CUSTOM_CLAIMS: usize = 100;
@@ -1386,23 +1282,22 @@ impl Cwt {
             )));
         }
 
-        let mut cursor = std::io::Cursor::new(cbor_data);
-        let value: Value =
-            ciborium::de::from_reader_with_recursion_limit(&mut cursor, CBOR_MAX_RECURSION_DEPTH)
-                .map_err(|e| CatError::InvalidCbor(e.to_string()))?;
-        if (cursor.position() as usize) < cbor_data.len() {
-            return Err(CatError::InvalidCbor(format!(
-                "Trailing bytes after CBOR payload: {} unconsumed bytes",
-                cbor_data.len() - cursor.position() as usize
-            )));
-        }
+        let claims_map =
+            match crate::cbor::from_slice_with_max_depth(cbor_data, CBOR_MAX_RECURSION_DEPTH)? {
+                Value::Map(map) => map,
+                _ => return Err(CatError::InvalidTokenFormat),
+            };
+        Self::decode_claims_map(claims_map, limits, counters)
+    }
 
-        let claims_map = match value {
-            Value::Map(map) => map,
-            _ => return Err(CatError::InvalidTokenFormat),
-        };
-
-        validate_cbor_map_ordering_limited(&claims_map, limits.max_nesting_depth)?;
+    /// Build a [`CatToken`] from an already-decoded claims map. Shared by
+    /// the top-level payload and the token claim sets inside composites.
+    fn decode_claims_map(
+        claims_map: Vec<(Value, Value)>,
+        limits: &CwtLimits,
+        counters: &mut DecodeCounters,
+    ) -> Result<CatToken, CatError> {
+        validate_nesting_depth(&claims_map, limits.max_nesting_depth)?;
 
         let mut core = CoreClaims {
             iss: None,
@@ -2674,309 +2569,43 @@ impl Cwt {
 /// only trusted for key selection. If the payload later verifies, the same
 /// `iss` is re-parsed by the real decoder and enforced by the validator.
 ///
-/// Returns `Ok(None)` if the payload is well-formed CBOR but has no `iss`.
-/// Returns `Err` only if the outer structure is not a CBOR map or an `iss`
+/// Returns `Ok(None)` if the payload is deterministic CBOR but has no `iss`.
+/// Returns `Err` if the payload is not deterministic CBOR (see
+/// [`crate::cbor`]), the outer structure is not a CBOR map, or an `iss`
 /// entry is present but not a text string — a hostile issuer must not be able
 /// to smuggle bytes/integer-typed `iss` past the resolver.
 pub fn peek_issuer(cbor_payload: &[u8]) -> Result<Option<String>, CatError> {
-    let mut c = PeekCursor::new(cbor_payload);
-    let (mt, ai) = c.read_header()?;
-    if mt != 5 {
-        return Err(CatError::InvalidTokenFormat);
-    }
-    let (len, indef) = c.count_from_ai(ai)?;
+    use crate::cbor::{CborError, Decoder, structure_err};
 
-    let max_entries = len.min(PEEK_MAX_MAP_ENTRIES);
-    let mut i: u64 = 0;
-    loop {
-        if !indef && i >= len {
-            break;
-        }
-        if i >= max_entries {
-            break;
-        }
-        if indef && c.peek_break()? {
-            c.consume_byte();
-            break;
-        }
-        let (kmt, kai) = c.read_header()?;
-        if kmt == 0 && matches_ai_as_i64(kai, &mut c)? == Some(CLAIM_ISS) {
-            let (vmt, vai) = c.read_header()?;
-            if vmt != 3 {
-                return Err(CatError::malformed("iss", "iss must be a text string"));
+    // One allocation-free pass proves the whole payload is deterministic
+    // CBOR within the recursion limit, so the walk below and the full
+    // decoder after verification read the same unambiguous structure.
+    crate::cbor::validate(cbor_payload, CBOR_MAX_RECURSION_DEPTH)?;
+
+    let mut d = Decoder::new(cbor_payload);
+    let entries = d.map_len().map_err(structure_err)?;
+    // Keys are in bytewise order of their encodings, so `iss` (key 1,
+    // encoded 0x01) is either the first entry or follows key 0 (0x00).
+    for _ in 0..entries {
+        match d.peek_byte() {
+            Some(0x00) => {
+                d.skip(1, CBOR_MAX_RECURSION_DEPTH)?;
+                d.skip(1, CBOR_MAX_RECURSION_DEPTH)?;
             }
-            let n = c.length_from_ai(vai)? as usize;
-            let bytes = c.read_bytes(n)?;
-            let s = std::str::from_utf8(bytes)
-                .map_err(|_| CatError::malformed("iss", "iss is not valid UTF-8"))?;
-            return Ok(Some(s.to_string()));
+            Some(0x01) => {
+                d.skip(1, CBOR_MAX_RECURSION_DEPTH)?;
+                return match d.text() {
+                    Ok(s) => Ok(Some(s.to_owned())),
+                    Err(CborError::TypeMismatch) => {
+                        Err(CatError::malformed("iss", "iss must be a text string"))
+                    }
+                    Err(e) => Err(e.into()),
+                };
+            }
+            _ => break,
         }
-        c.skip_after_header(kmt, kai)?;
-        c.skip_next_item()?;
-        i += 1;
     }
     Ok(None)
-}
-
-/// Cap on the number of top-level map entries the [`peek_issuer`] byte
-/// walker will scan. Well-formed CAT tokens carry a small number of
-/// top-level claims; this cap prevents a hostile payload from forcing
-/// unbounded pre-signature scanning.
-const PEEK_MAX_MAP_ENTRIES: u64 = 128;
-/// Cap on nested CBOR item depth traversed while skipping non-`iss`
-/// entries in [`peek_issuer`]. Independent of the full-decode limits;
-/// the peek walker sees fewer bytes and can afford a tighter bound.
-const PEEK_MAX_DEPTH: u32 = 16;
-
-/// Minimal, non-recursive CBOR byte-cursor used exclusively by
-/// [`peek_issuer`]. No intermediate `Value` allocation, no ciborium
-/// dependency reachable from this path — an attacker cannot inflate
-/// pre-signature CPU by presenting a maximally-nested payload.
-struct PeekCursor<'a> {
-    buf: &'a [u8],
-    pos: usize,
-}
-
-impl<'a> PeekCursor<'a> {
-    fn new(buf: &'a [u8]) -> Self {
-        Self { buf, pos: 0 }
-    }
-
-    fn read_u8(&mut self) -> Result<u8, CatError> {
-        if self.pos >= self.buf.len() {
-            return Err(CatError::InvalidCbor("truncated".to_string()));
-        }
-        let b = self.buf[self.pos];
-        self.pos += 1;
-        Ok(b)
-    }
-
-    fn read_bytes(&mut self, n: usize) -> Result<&'a [u8], CatError> {
-        let end = self
-            .pos
-            .checked_add(n)
-            .ok_or_else(|| CatError::InvalidCbor("length overflow".to_string()))?;
-        if end > self.buf.len() {
-            return Err(CatError::InvalidCbor("truncated".to_string()));
-        }
-        let out = &self.buf[self.pos..end];
-        self.pos = end;
-        Ok(out)
-    }
-
-    fn consume_byte(&mut self) {
-        self.pos = self.pos.saturating_add(1);
-    }
-
-    fn peek_break(&self) -> Result<bool, CatError> {
-        if self.pos >= self.buf.len() {
-            return Err(CatError::InvalidCbor("truncated".to_string()));
-        }
-        Ok(self.buf[self.pos] == 0xff)
-    }
-
-    fn read_header(&mut self) -> Result<(u8, u8), CatError> {
-        let b = self.read_u8()?;
-        Ok((b >> 5, b & 0x1f))
-    }
-
-    fn length_from_ai(&mut self, ai: u8) -> Result<u64, CatError> {
-        match ai {
-            0..=23 => Ok(ai as u64),
-            24 => Ok(self.read_u8()? as u64),
-            25 => {
-                let hi = self.read_u8()? as u64;
-                let lo = self.read_u8()? as u64;
-                Ok((hi << 8) | lo)
-            }
-            26 => {
-                let mut acc: u64 = 0;
-                for _ in 0..4 {
-                    acc = (acc << 8) | self.read_u8()? as u64;
-                }
-                Ok(acc)
-            }
-            27 => {
-                let mut acc: u64 = 0;
-                for _ in 0..8 {
-                    acc = (acc << 8) | self.read_u8()? as u64;
-                }
-                Ok(acc)
-            }
-            _ => Err(CatError::InvalidCbor(
-                "unexpected indefinite length".to_string(),
-            )),
-        }
-    }
-
-    /// Returns `(count, indefinite)` for the outer map header.
-    fn count_from_ai(&mut self, ai: u8) -> Result<(u64, bool), CatError> {
-        if ai == 31 {
-            Ok((0, true))
-        } else {
-            Ok((self.length_from_ai(ai)?, false))
-        }
-    }
-
-    fn skip_after_header(&mut self, mt: u8, ai: u8) -> Result<(), CatError> {
-        match mt {
-            0 | 1 => {
-                let _ = self.length_from_ai(ai)?;
-                Ok(())
-            }
-            2 | 3 => {
-                if ai == 31 {
-                    self.skip_indefinite_string()
-                } else {
-                    let n = self.length_from_ai(ai)? as usize;
-                    let _ = self.read_bytes(n)?;
-                    Ok(())
-                }
-            }
-            4 => self.skip_array_or_map(ai, false, 1),
-            5 => self.skip_array_or_map(ai, true, 1),
-            6 => {
-                let _ = self.length_from_ai(ai)?;
-                self.skip_next_item()
-            }
-            7 => {
-                if ai <= 23 {
-                    return Ok(());
-                }
-                match ai {
-                    24 => {
-                        let _ = self.read_u8()?;
-                        Ok(())
-                    }
-                    25 => {
-                        let _ = self.read_bytes(2)?;
-                        Ok(())
-                    }
-                    26 => {
-                        let _ = self.read_bytes(4)?;
-                        Ok(())
-                    }
-                    27 => {
-                        let _ = self.read_bytes(8)?;
-                        Ok(())
-                    }
-                    _ => Err(CatError::InvalidCbor("unexpected simple/float".to_string())),
-                }
-            }
-            _ => Err(CatError::InvalidCbor("unknown major type".to_string())),
-        }
-    }
-
-    fn skip_next_item(&mut self) -> Result<(), CatError> {
-        self.skip_next_item_at_depth(0)
-    }
-
-    fn skip_next_item_at_depth(&mut self, depth: u32) -> Result<(), CatError> {
-        if depth > PEEK_MAX_DEPTH {
-            return Err(CatError::InvalidCbor("peek nesting too deep".to_string()));
-        }
-        let (mt, ai) = self.read_header()?;
-        match mt {
-            0 | 1 => {
-                let _ = self.length_from_ai(ai)?;
-                Ok(())
-            }
-            2 | 3 => {
-                if ai == 31 {
-                    self.skip_indefinite_string()
-                } else {
-                    let n = self.length_from_ai(ai)? as usize;
-                    let _ = self.read_bytes(n)?;
-                    Ok(())
-                }
-            }
-            4 => self.skip_array_or_map(ai, false, depth + 1),
-            5 => self.skip_array_or_map(ai, true, depth + 1),
-            6 => {
-                let _ = self.length_from_ai(ai)?;
-                self.skip_next_item_at_depth(depth + 1)
-            }
-            7 => {
-                if ai <= 23 {
-                    Ok(())
-                } else {
-                    match ai {
-                        24 => {
-                            let _ = self.read_u8()?;
-                            Ok(())
-                        }
-                        25 => {
-                            let _ = self.read_bytes(2)?;
-                            Ok(())
-                        }
-                        26 => {
-                            let _ = self.read_bytes(4)?;
-                            Ok(())
-                        }
-                        27 => {
-                            let _ = self.read_bytes(8)?;
-                            Ok(())
-                        }
-                        _ => Err(CatError::InvalidCbor("unexpected simple/float".to_string())),
-                    }
-                }
-            }
-            _ => Err(CatError::InvalidCbor("unknown major type".to_string())),
-        }
-    }
-
-    fn skip_indefinite_string(&mut self) -> Result<(), CatError> {
-        loop {
-            if self.peek_break()? {
-                self.consume_byte();
-                return Ok(());
-            }
-            let (mt, ai) = self.read_header()?;
-            if mt != 2 && mt != 3 {
-                return Err(CatError::InvalidCbor(
-                    "indefinite chunk wrong type".to_string(),
-                ));
-            }
-            let n = self.length_from_ai(ai)? as usize;
-            let _ = self.read_bytes(n)?;
-        }
-    }
-
-    fn skip_array_or_map(&mut self, ai: u8, is_map: bool, depth: u32) -> Result<(), CatError> {
-        if depth > PEEK_MAX_DEPTH {
-            return Err(CatError::InvalidCbor("peek nesting too deep".to_string()));
-        }
-        let (len, indef) = self.count_from_ai(ai)?;
-        let entries_per = if is_map { 2u64 } else { 1u64 };
-        if indef {
-            loop {
-                if self.peek_break()? {
-                    self.consume_byte();
-                    return Ok(());
-                }
-                self.skip_next_item_at_depth(depth)?;
-                if is_map {
-                    self.skip_next_item_at_depth(depth)?;
-                }
-            }
-        } else {
-            let total = len
-                .checked_mul(entries_per)
-                .ok_or_else(|| CatError::InvalidCbor("map length overflow".to_string()))?;
-            for _ in 0..total {
-                self.skip_next_item_at_depth(depth)?;
-            }
-            Ok(())
-        }
-    }
-}
-
-fn matches_ai_as_i64(ai: u8, c: &mut PeekCursor<'_>) -> Result<Option<i64>, CatError> {
-    let n = c.length_from_ai(ai)?;
-    if n > i64::MAX as u64 {
-        return Ok(None);
-    }
-    Ok(Some(n as i64))
 }
 
 fn decode_composite_claim_with_counters(
@@ -3013,7 +2642,7 @@ fn decode_composite_claim_with_counters(
     for item in arr {
         counters.count_item(limits)?;
         match item {
-            Value::Map(ref map) => {
+            Value::Map(map) => {
                 let has_nested_composite = map.iter().any(|(k, _)| {
                     if let Value::Integer(i) = k {
                         let id: i64 = (*i).try_into().unwrap_or(0);
@@ -3023,9 +2652,9 @@ fn decode_composite_claim_with_counters(
                     }
                 });
                 if has_nested_composite && map.len() == 1 {
-                    let (k, v) = map.iter().next().unwrap();
+                    let (k, v) = map.into_iter().next().unwrap();
                     let nested_id: i64 = match k {
-                        Value::Integer(i) => (*i)
+                        Value::Integer(i) => i
                             .try_into()
                             .map_err(|_| CatError::InvalidClaimValue("Invalid key".to_string()))?,
                         _ => {
@@ -3036,18 +2665,14 @@ fn decode_composite_claim_with_counters(
                     };
                     let nested = decode_composite_claim_with_counters(
                         nested_id,
-                        v.clone(),
+                        v,
                         limits,
                         depth + 1,
                         counters,
                     )?;
                     composite.add_composite(nested);
                 } else {
-                    let mut buf = Vec::new();
-                    ciborium::ser::into_writer(&item, &mut buf)
-                        .map_err(|e| CatError::InvalidCbor(e.to_string()))?;
-                    let token =
-                        Cwt::decode_payload_with_limits_and_counters(&buf, limits, counters)?;
+                    let token = Cwt::decode_claims_map(map, limits, counters)?;
                     composite.add_token(token);
                 }
             }

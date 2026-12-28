@@ -34,7 +34,7 @@ cargo add cat-token
 - Composite claims: OR, NOR, AND operators with depth-limited evaluation
 - Token revalidation and renewal (catr) support
 - RFC 8941 Structured Field Values parsing for header matching
-- Deterministic CBOR encoding with map key ordering validation
+- Strict deterministic CBOR (RFC 8949 §4.2.1) in an in-crate codec: one byte representation per accepted token, no third-party CBOR parser
 - Bounded resource usage: LRU caches, regex size limits, token size limits
 - Key zeroization on drop for sensitive material
 

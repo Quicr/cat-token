@@ -139,20 +139,22 @@ fn test_catif_builder() {
 // hand-construct CBOR maps because the safe builder API cannot produce these
 // shapes — that's the point of a narrow profile.
 
-fn encode_catif_action(action: ciborium::Value) -> Vec<u8> {
-    use ciborium::Value;
+fn encode_catif_action(action: cat_token::cbor::Value) -> Vec<u8> {
+    use cat_token::cbor::Value;
     let payload = Value::Map(vec![(
         Value::Integer(CLAIM_CATIF.into()),
         Value::Map(vec![(Value::Integer(CLAIM_EXP.into()), action)]),
     )]);
     let mut buf = Vec::new();
-    ciborium::ser::into_writer(&payload, &mut buf).unwrap();
+    cat_token::cbor::to_vec_in_order(&payload)
+        .map(|v| buf.extend_from_slice(&v))
+        .unwrap();
     buf
 }
 
 #[test]
 fn test_catif_decoder_rejects_bytes_header_value() {
-    use ciborium::Value;
+    use cat_token::cbor::Value;
     let action = Value::Array(vec![
         Value::Integer(401.into()),
         Value::Map(vec![(
@@ -167,7 +169,7 @@ fn test_catif_decoder_rejects_bytes_header_value() {
 
 #[test]
 fn test_catif_decoder_rejects_integer_header_value() {
-    use ciborium::Value;
+    use cat_token::cbor::Value;
     let action = Value::Array(vec![
         Value::Integer(401.into()),
         Value::Map(vec![(
@@ -182,7 +184,7 @@ fn test_catif_decoder_rejects_integer_header_value() {
 
 #[test]
 fn test_catif_decoder_rejects_crlf_header_value() {
-    use ciborium::Value;
+    use cat_token::cbor::Value;
     let action = Value::Array(vec![
         Value::Integer(401.into()),
         Value::Map(vec![(
@@ -197,7 +199,7 @@ fn test_catif_decoder_rejects_crlf_header_value() {
 
 #[test]
 fn test_catif_decoder_rejects_colon_in_header_name() {
-    use ciborium::Value;
+    use cat_token::cbor::Value;
     let action = Value::Array(vec![
         Value::Integer(401.into()),
         Value::Map(vec![(
@@ -212,7 +214,7 @@ fn test_catif_decoder_rejects_colon_in_header_name() {
 
 #[test]
 fn test_catif_decoder_rejects_out_of_range_status() {
-    use ciborium::Value;
+    use cat_token::cbor::Value;
     for bad in [0i64, 99, 600, 999] {
         let action = Value::Array(vec![Value::Integer(bad.into()), Value::Map(vec![])]);
         let cbor = encode_catif_action(action);
@@ -223,7 +225,7 @@ fn test_catif_decoder_rejects_out_of_range_status() {
 
 #[test]
 fn test_catif_decoder_rejects_extra_array_member() {
-    use ciborium::Value;
+    use cat_token::cbor::Value;
     let action = Value::Array(vec![
         Value::Integer(401.into()),
         Value::Map(vec![]),

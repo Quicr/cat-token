@@ -63,46 +63,48 @@ struct CoseComponents {
 }
 
 fn extract_cose_components(cose_bytes: &[u8]) -> CoseComponents {
-    let value: ciborium::Value = ciborium::de::from_reader(cose_bytes).unwrap();
+    let value: cat_token::cbor::Value = cat_token::cbor::from_slice(cose_bytes).unwrap();
     let arr = match value {
-        ciborium::Value::Tag(_, inner) => match *inner {
-            ciborium::Value::Array(a) => a,
+        cat_token::cbor::Value::Tag(_, inner) => match *inner {
+            cat_token::cbor::Value::Array(a) => a,
             _ => panic!("expected COSE array"),
         },
         _ => panic!("expected COSE tag"),
     };
     CoseComponents {
         protected_header: match &arr[0] {
-            ciborium::Value::Bytes(b) => b.clone(),
+            cat_token::cbor::Value::Bytes(b) => b.clone(),
             _ => panic!("expected bytes"),
         },
         payload: match &arr[2] {
-            ciborium::Value::Bytes(b) => b.clone(),
+            cat_token::cbor::Value::Bytes(b) => b.clone(),
             _ => panic!("expected bytes"),
         },
         signature: match &arr[3] {
-            ciborium::Value::Bytes(b) => b.clone(),
+            cat_token::cbor::Value::Bytes(b) => b.clone(),
             _ => panic!("expected bytes"),
         },
     }
 }
 
 fn tamper_cose_signature(cose_bytes: &[u8]) -> Vec<u8> {
-    let value: ciborium::Value = ciborium::de::from_reader(cose_bytes).unwrap();
+    let value: cat_token::cbor::Value = cat_token::cbor::from_slice(cose_bytes).unwrap();
     let (tag, arr) = match value {
-        ciborium::Value::Tag(tag, inner) => match *inner {
-            ciborium::Value::Array(a) => (tag, a),
+        cat_token::cbor::Value::Tag(tag, inner) => match *inner {
+            cat_token::cbor::Value::Array(a) => (tag, a),
             _ => panic!("expected COSE array"),
         },
         _ => panic!("expected COSE tag"),
     };
-    let mut parts: Vec<ciborium::Value> = arr;
-    if let ciborium::Value::Bytes(ref mut sig) = parts[3] {
+    let mut parts: Vec<cat_token::cbor::Value> = arr;
+    if let cat_token::cbor::Value::Bytes(ref mut sig) = parts[3] {
         sig[0] ^= 0xff;
     }
-    let tampered = ciborium::Value::Tag(tag, Box::new(ciborium::Value::Array(parts)));
+    let tampered = cat_token::cbor::Value::Tag(tag, Box::new(cat_token::cbor::Value::Array(parts)));
     let mut buf = Vec::new();
-    ciborium::ser::into_writer(&tampered, &mut buf).unwrap();
+    cat_token::cbor::to_vec_in_order(&tampered)
+        .map(|v| buf.extend_from_slice(&v))
+        .unwrap();
     buf
 }
 

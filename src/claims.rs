@@ -1783,7 +1783,7 @@ pub struct CatToken {
     /// MOQT authorization claims.
     #[cfg(feature = "moqt")]
     pub moqt: MoqtClaims,
-    pub(crate) custom: HashMap<i64, ciborium::Value>,
+    pub(crate) custom: HashMap<i64, crate::cbor::Value>,
 }
 
 impl Default for CatToken {
@@ -2167,12 +2167,12 @@ impl CatToken {
     }
 
     /// All custom (non-reserved) claims by claim ID.
-    pub fn custom_claims(&self) -> &HashMap<i64, ciborium::Value> {
+    pub fn custom_claims(&self) -> &HashMap<i64, crate::cbor::Value> {
         &self.custom
     }
 
     /// The custom claim value for `key`, if present.
-    pub fn custom_claim(&self, key: i64) -> Option<&ciborium::Value> {
+    pub fn custom_claim(&self, key: i64) -> Option<&crate::cbor::Value> {
         self.custom.get(&key)
     }
 
@@ -2180,7 +2180,7 @@ impl CatToken {
     pub fn set_custom_claim(
         &mut self,
         key: i64,
-        value: ciborium::Value,
+        value: crate::cbor::Value,
     ) -> Result<(), crate::CatError> {
         if is_reserved_claim_id(key) {
             return Err(crate::CatError::InvalidClaimValue(format!(

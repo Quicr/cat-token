@@ -35,3 +35,8 @@ doc = false
 name = "fuzz_x509_spki"
 path = "fuzz_targets/fuzz_x509_spki.rs"
 doc = false
+
+[[bin]]
+name = "fuzz_cbor_strict"
+path = "fuzz_targets/fuzz_cbor_strict.rs"
+doc = false

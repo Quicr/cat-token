@@ -12,35 +12,36 @@ fn test_integer_coord_encoded_as_integer() {
 
     let cose_bytes = encode_token(&token, &alg).unwrap();
 
-    let value: ciborium::Value = ciborium::de::from_reader(cose_bytes.as_slice()).unwrap();
+    let value: cat_token::cbor::Value = cat_token::cbor::from_slice(cose_bytes.as_slice()).unwrap();
     let arr = match value {
-        ciborium::Value::Tag(17, inner) => match *inner {
-            ciborium::Value::Array(a) => a,
+        cat_token::cbor::Value::Tag(17, inner) => match *inner {
+            cat_token::cbor::Value::Array(a) => a,
             _ => panic!("expected array"),
         },
         _ => panic!("expected tag"),
     };
     let payload_cbor = match &arr[2] {
-        ciborium::Value::Bytes(b) => b.clone(),
+        cat_token::cbor::Value::Bytes(b) => b.clone(),
         _ => panic!("expected bytes"),
     };
-    let payload: ciborium::Value = ciborium::de::from_reader(payload_cbor.as_slice()).unwrap();
-    if let ciborium::Value::Map(map) = payload {
+    let payload: cat_token::cbor::Value =
+        cat_token::cbor::from_slice(payload_cbor.as_slice()).unwrap();
+    if let cat_token::cbor::Value::Map(map) = payload {
         for (k, v) in &map {
-            if let ciborium::Value::Integer(ki) = k {
+            if let cat_token::cbor::Value::Integer(ki) = k {
                 let key_val: i64 = (*ki).try_into().unwrap();
                 if key_val == 317 {
                     // catgeocoord
-                    if let ciborium::Value::Array(zones) = v
-                        && let ciborium::Value::Array(zone) = &zones[0]
+                    if let cat_token::cbor::Value::Array(zones) = v
+                        && let cat_token::cbor::Value::Array(zone) = &zones[0]
                     {
                         assert!(
-                            matches!(zone[0], ciborium::Value::Integer(_)),
+                            matches!(zone[0], cat_token::cbor::Value::Integer(_)),
                             "45.0 should be encoded as integer, got {:?}",
                             zone[0]
                         );
                         assert!(
-                            matches!(zone[1], ciborium::Value::Integer(_)),
+                            matches!(zone[1], cat_token::cbor::Value::Integer(_)),
                             "90.0 should be encoded as integer, got {:?}",
                             zone[1]
                         );
@@ -62,29 +63,30 @@ fn test_fractional_coord_encoded_as_float() {
 
     let cose_bytes = encode_token(&token, &alg).unwrap();
 
-    let value: ciborium::Value = ciborium::de::from_reader(cose_bytes.as_slice()).unwrap();
+    let value: cat_token::cbor::Value = cat_token::cbor::from_slice(cose_bytes.as_slice()).unwrap();
     let arr = match value {
-        ciborium::Value::Tag(17, inner) => match *inner {
-            ciborium::Value::Array(a) => a,
+        cat_token::cbor::Value::Tag(17, inner) => match *inner {
+            cat_token::cbor::Value::Array(a) => a,
             _ => panic!("expected array"),
         },
         _ => panic!("expected tag"),
     };
     let payload_cbor = match &arr[2] {
-        ciborium::Value::Bytes(b) => b.clone(),
+        cat_token::cbor::Value::Bytes(b) => b.clone(),
         _ => panic!("expected bytes"),
     };
-    let payload: ciborium::Value = ciborium::de::from_reader(payload_cbor.as_slice()).unwrap();
-    if let ciborium::Value::Map(map) = payload {
+    let payload: cat_token::cbor::Value =
+        cat_token::cbor::from_slice(payload_cbor.as_slice()).unwrap();
+    if let cat_token::cbor::Value::Map(map) = payload {
         for (k, v) in &map {
-            if let ciborium::Value::Integer(ki) = k {
+            if let cat_token::cbor::Value::Integer(ki) = k {
                 let key_val: i64 = (*ki).try_into().unwrap();
                 if key_val == 317
-                    && let ciborium::Value::Array(zones) = v
-                    && let ciborium::Value::Array(zone) = &zones[0]
+                    && let cat_token::cbor::Value::Array(zones) = v
+                    && let cat_token::cbor::Value::Array(zone) = &zones[0]
                 {
                     assert!(
-                        matches!(zone[0], ciborium::Value::Float(_)),
+                        matches!(zone[0], cat_token::cbor::Value::Float(_)),
                         "45.5 should be float"
                     );
                     return;

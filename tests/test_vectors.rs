@@ -330,21 +330,22 @@ fn test_vector_token_components_match() {
         let cose_bytes = cose_bytes_from_vector(v);
 
         // Parse COSE structure and verify components
-        let value: ciborium::Value = ciborium::de::from_reader(cose_bytes.as_slice()).unwrap();
+        let value: cat_token::cbor::Value =
+            cat_token::cbor::from_slice(cose_bytes.as_slice()).unwrap();
         let arr = match value {
-            ciborium::Value::Tag(_, inner) => match *inner {
-                ciborium::Value::Array(a) => a,
+            cat_token::cbor::Value::Tag(_, inner) => match *inner {
+                cat_token::cbor::Value::Array(a) => a,
                 _ => panic!("expected COSE array for {}", v["id"]),
             },
             _ => panic!("expected COSE tag for {}", v["id"]),
         };
 
         let header = match &arr[0] {
-            ciborium::Value::Bytes(b) => b.clone(),
+            cat_token::cbor::Value::Bytes(b) => b.clone(),
             _ => panic!("expected bytes"),
         };
         let payload = match &arr[2] {
-            ciborium::Value::Bytes(b) => b.clone(),
+            cat_token::cbor::Value::Bytes(b) => b.clone(),
             _ => panic!("expected bytes"),
         };
 
@@ -598,16 +599,17 @@ fn test_vector_moqt_payload_cbor_matches() {
         let cose_bytes = cose_bytes_from_vector(v);
 
         // Extract payload from COSE structure
-        let value: ciborium::Value = ciborium::de::from_reader(cose_bytes.as_slice()).unwrap();
+        let value: cat_token::cbor::Value =
+            cat_token::cbor::from_slice(cose_bytes.as_slice()).unwrap();
         let arr = match value {
-            ciborium::Value::Tag(_, inner) => match *inner {
-                ciborium::Value::Array(a) => a,
+            cat_token::cbor::Value::Tag(_, inner) => match *inner {
+                cat_token::cbor::Value::Array(a) => a,
                 _ => panic!("expected COSE array"),
             },
             _ => panic!("expected COSE tag"),
         };
         let payload = match &arr[2] {
-            ciborium::Value::Bytes(b) => b.clone(),
+            cat_token::cbor::Value::Bytes(b) => b.clone(),
             _ => panic!("expected bytes"),
         };
 
@@ -929,16 +931,17 @@ fn test_vector_composite_payload_cbor_matches() {
         let cose_bytes = cose_bytes_from_vector(v);
         let expected_payload_hex = v["payload_cbor_hex"].as_str().unwrap();
 
-        let value: ciborium::Value = ciborium::de::from_reader(cose_bytes.as_slice()).unwrap();
+        let value: cat_token::cbor::Value =
+            cat_token::cbor::from_slice(cose_bytes.as_slice()).unwrap();
         let arr = match value {
-            ciborium::Value::Tag(_, inner) => match *inner {
-                ciborium::Value::Array(a) => a,
+            cat_token::cbor::Value::Tag(_, inner) => match *inner {
+                cat_token::cbor::Value::Array(a) => a,
                 _ => panic!("expected array"),
             },
             _ => panic!("expected tag"),
         };
         let actual_payload_hex = match &arr[2] {
-            ciborium::Value::Bytes(b) => hex::encode(b),
+            cat_token::cbor::Value::Bytes(b) => hex::encode(b),
             _ => panic!("expected bytes"),
         };
         assert_eq!(

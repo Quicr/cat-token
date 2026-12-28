@@ -92,7 +92,7 @@ fn test_window_over_cap_rejected() {
 // Decoder must enforce the same 1..=3600 range as CatDpopSettings::with_window.
 // Sub-key 0 = window per CTA-5007-B §4.8.2.
 fn encode_catdpop_window(window_val: i64) -> Vec<u8> {
-    use ciborium::Value;
+    use cat_token::cbor::Value;
     let payload = Value::Map(vec![(
         Value::Integer(CLAIM_CATDPOP.into()),
         Value::Map(vec![(
@@ -101,7 +101,9 @@ fn encode_catdpop_window(window_val: i64) -> Vec<u8> {
         )]),
     )]);
     let mut buf = Vec::new();
-    ciborium::ser::into_writer(&payload, &mut buf).unwrap();
+    cat_token::cbor::to_vec_in_order(&payload)
+        .map(|v| buf.extend_from_slice(&v))
+        .unwrap();
     buf
 }
 

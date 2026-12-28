@@ -21,7 +21,6 @@ exclude = [
 ]
 
 [dependencies]
-ciborium = "0.2"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 base64 = "0.22"
@@ -68,6 +67,9 @@ version = "1.10"
 version = "0.4"
 
 [dev-dependencies]
+# Reference decoder for differential tests against crate::cbor; not
+# linked into the library.
+ciborium = "0.2"
 tokio-test = "0.4"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync"] }
 criterion = { version = "0.5", features = ["html_reports"] }

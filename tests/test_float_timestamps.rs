@@ -5,27 +5,31 @@ use cat_token::*;
 
 fn build_cose_mac0_with_payload(payload_cbor: &[u8], alg: &HmacSha256Algorithm) -> Vec<u8> {
     let mut header_map = std::collections::BTreeMap::new();
-    header_map.insert(1i64, ciborium::Value::Integer(5.into()));
-    let header_cbor_map: Vec<(ciborium::Value, ciborium::Value)> = header_map
+    header_map.insert(1i64, cat_token::cbor::Value::Integer(5.into()));
+    let header_cbor_map: Vec<(cat_token::cbor::Value, cat_token::cbor::Value)> = header_map
         .into_iter()
-        .map(|(k, v)| (ciborium::Value::Integer(k.into()), v))
+        .map(|(k, v)| (cat_token::cbor::Value::Integer(k.into()), v))
         .collect();
     let mut header_buf = Vec::new();
-    ciborium::ser::into_writer(&ciborium::Value::Map(header_cbor_map), &mut header_buf).unwrap();
+    cat_token::cbor::to_vec_in_order(&cat_token::cbor::Value::Map(header_cbor_map))
+        .map(|v| header_buf.extend_from_slice(&v))
+        .unwrap();
 
     let signing_input =
         crypto::create_signing_input(&header_buf, payload_cbor, ALG_HMAC256_256).unwrap();
     let signature = alg.sign(&signing_input).unwrap();
 
-    let cose_array = ciborium::Value::Array(vec![
-        ciborium::Value::Bytes(header_buf),
-        ciborium::Value::Map(vec![]),
-        ciborium::Value::Bytes(payload_cbor.to_vec()),
-        ciborium::Value::Bytes(signature),
+    let cose_array = cat_token::cbor::Value::Array(vec![
+        cat_token::cbor::Value::Bytes(header_buf),
+        cat_token::cbor::Value::Map(vec![]),
+        cat_token::cbor::Value::Bytes(payload_cbor.to_vec()),
+        cat_token::cbor::Value::Bytes(signature),
     ]);
-    let tagged = ciborium::Value::Tag(17, Box::new(cose_array));
+    let tagged = cat_token::cbor::Value::Tag(17, Box::new(cose_array));
     let mut buf = Vec::new();
-    ciborium::ser::into_writer(&tagged, &mut buf).unwrap();
+    cat_token::cbor::to_vec_in_order(&tagged)
+        .map(|v| buf.extend_from_slice(&v))
+        .unwrap();
     buf
 }
 
@@ -38,15 +42,17 @@ fn test_fractional_exp_rejected() {
 
     let ts = 1700000000.75_f64;
     let mut claims = std::collections::BTreeMap::new();
-    claims.insert(1i64, ciborium::Value::Text("iss".to_string()));
-    claims.insert(4i64, ciborium::Value::Float(ts));
+    claims.insert(1i64, cat_token::cbor::Value::Text("iss".to_string()));
+    claims.insert(4i64, cat_token::cbor::Value::Float(ts));
 
-    let cbor_map: Vec<(ciborium::Value, ciborium::Value)> = claims
+    let cbor_map: Vec<(cat_token::cbor::Value, cat_token::cbor::Value)> = claims
         .into_iter()
-        .map(|(k, v)| (ciborium::Value::Integer(k.into()), v))
+        .map(|(k, v)| (cat_token::cbor::Value::Integer(k.into()), v))
         .collect();
     let mut payload_buf = Vec::new();
-    ciborium::ser::into_writer(&ciborium::Value::Map(cbor_map), &mut payload_buf).unwrap();
+    cat_token::cbor::to_vec_in_order(&cat_token::cbor::Value::Map(cbor_map))
+        .map(|v| payload_buf.extend_from_slice(&v))
+        .unwrap();
 
     let cose_bytes = build_cose_mac0_with_payload(&payload_buf, &alg);
     assert!(matches!(
@@ -61,15 +67,17 @@ fn test_fractional_nbf_rejected() {
     let alg = HmacSha256Algorithm::from_secret_key(&key);
 
     let mut claims = std::collections::BTreeMap::new();
-    claims.insert(1i64, ciborium::Value::Text("iss".to_string()));
-    claims.insert(5i64, ciborium::Value::Float(1700000000.5));
+    claims.insert(1i64, cat_token::cbor::Value::Text("iss".to_string()));
+    claims.insert(5i64, cat_token::cbor::Value::Float(1700000000.5));
 
-    let cbor_map: Vec<(ciborium::Value, ciborium::Value)> = claims
+    let cbor_map: Vec<(cat_token::cbor::Value, cat_token::cbor::Value)> = claims
         .into_iter()
-        .map(|(k, v)| (ciborium::Value::Integer(k.into()), v))
+        .map(|(k, v)| (cat_token::cbor::Value::Integer(k.into()), v))
         .collect();
     let mut payload_buf = Vec::new();
-    ciborium::ser::into_writer(&ciborium::Value::Map(cbor_map), &mut payload_buf).unwrap();
+    cat_token::cbor::to_vec_in_order(&cat_token::cbor::Value::Map(cbor_map))
+        .map(|v| payload_buf.extend_from_slice(&v))
+        .unwrap();
 
     let cose_bytes = build_cose_mac0_with_payload(&payload_buf, &alg);
     assert!(matches!(
@@ -84,15 +92,17 @@ fn test_fractional_iat_rejected() {
     let alg = HmacSha256Algorithm::from_secret_key(&key);
 
     let mut claims = std::collections::BTreeMap::new();
-    claims.insert(1i64, ciborium::Value::Text("iss".to_string()));
-    claims.insert(6i64, ciborium::Value::Float(1700000000.9));
+    claims.insert(1i64, cat_token::cbor::Value::Text("iss".to_string()));
+    claims.insert(6i64, cat_token::cbor::Value::Float(1700000000.9));
 
-    let cbor_map: Vec<(ciborium::Value, ciborium::Value)> = claims
+    let cbor_map: Vec<(cat_token::cbor::Value, cat_token::cbor::Value)> = claims
         .into_iter()
-        .map(|(k, v)| (ciborium::Value::Integer(k.into()), v))
+        .map(|(k, v)| (cat_token::cbor::Value::Integer(k.into()), v))
         .collect();
     let mut payload_buf = Vec::new();
-    ciborium::ser::into_writer(&ciborium::Value::Map(cbor_map), &mut payload_buf).unwrap();
+    cat_token::cbor::to_vec_in_order(&cat_token::cbor::Value::Map(cbor_map))
+        .map(|v| payload_buf.extend_from_slice(&v))
+        .unwrap();
 
     let cose_bytes = build_cose_mac0_with_payload(&payload_buf, &alg);
     assert!(matches!(
@@ -109,15 +119,17 @@ fn test_integer_valued_float_exp_accepted() {
     let alg = HmacSha256Algorithm::from_secret_key(&key);
 
     let mut claims = std::collections::BTreeMap::new();
-    claims.insert(1i64, ciborium::Value::Text("iss".to_string()));
-    claims.insert(4i64, ciborium::Value::Float(1700000000.0));
+    claims.insert(1i64, cat_token::cbor::Value::Text("iss".to_string()));
+    claims.insert(4i64, cat_token::cbor::Value::Float(1700000000.0));
 
-    let cbor_map: Vec<(ciborium::Value, ciborium::Value)> = claims
+    let cbor_map: Vec<(cat_token::cbor::Value, cat_token::cbor::Value)> = claims
         .into_iter()
-        .map(|(k, v)| (ciborium::Value::Integer(k.into()), v))
+        .map(|(k, v)| (cat_token::cbor::Value::Integer(k.into()), v))
         .collect();
     let mut payload_buf = Vec::new();
-    ciborium::ser::into_writer(&ciborium::Value::Map(cbor_map), &mut payload_buf).unwrap();
+    cat_token::cbor::to_vec_in_order(&cat_token::cbor::Value::Map(cbor_map))
+        .map(|v| payload_buf.extend_from_slice(&v))
+        .unwrap();
 
     let cose_bytes = build_cose_mac0_with_payload(&payload_buf, &alg);
     let decoded = Decoder::with_algorithm(&alg)
@@ -133,15 +145,17 @@ fn test_nan_timestamp_rejected() {
     let alg = HmacSha256Algorithm::from_secret_key(&key);
 
     let mut claims = std::collections::BTreeMap::new();
-    claims.insert(1i64, ciborium::Value::Text("iss".to_string()));
-    claims.insert(4i64, ciborium::Value::Float(f64::NAN));
+    claims.insert(1i64, cat_token::cbor::Value::Text("iss".to_string()));
+    claims.insert(4i64, cat_token::cbor::Value::Float(f64::NAN));
 
-    let cbor_map: Vec<(ciborium::Value, ciborium::Value)> = claims
+    let cbor_map: Vec<(cat_token::cbor::Value, cat_token::cbor::Value)> = claims
         .into_iter()
-        .map(|(k, v)| (ciborium::Value::Integer(k.into()), v))
+        .map(|(k, v)| (cat_token::cbor::Value::Integer(k.into()), v))
         .collect();
     let mut payload_buf = Vec::new();
-    ciborium::ser::into_writer(&ciborium::Value::Map(cbor_map), &mut payload_buf).unwrap();
+    cat_token::cbor::to_vec_in_order(&cat_token::cbor::Value::Map(cbor_map))
+        .map(|v| payload_buf.extend_from_slice(&v))
+        .unwrap();
 
     let cose_bytes = build_cose_mac0_with_payload(&payload_buf, &alg);
     assert!(Decoder::with_algorithm(&alg).decode(&cose_bytes).is_err());
@@ -153,15 +167,17 @@ fn test_negative_zero_timestamp_rejected() {
     let alg = HmacSha256Algorithm::from_secret_key(&key);
 
     let mut claims = std::collections::BTreeMap::new();
-    claims.insert(1i64, ciborium::Value::Text("iss".to_string()));
-    claims.insert(5i64, ciborium::Value::Float(-0.0));
+    claims.insert(1i64, cat_token::cbor::Value::Text("iss".to_string()));
+    claims.insert(5i64, cat_token::cbor::Value::Float(-0.0));
 
-    let cbor_map: Vec<(ciborium::Value, ciborium::Value)> = claims
+    let cbor_map: Vec<(cat_token::cbor::Value, cat_token::cbor::Value)> = claims
         .into_iter()
-        .map(|(k, v)| (ciborium::Value::Integer(k.into()), v))
+        .map(|(k, v)| (cat_token::cbor::Value::Integer(k.into()), v))
         .collect();
     let mut payload_buf = Vec::new();
-    ciborium::ser::into_writer(&ciborium::Value::Map(cbor_map), &mut payload_buf).unwrap();
+    cat_token::cbor::to_vec_in_order(&cat_token::cbor::Value::Map(cbor_map))
+        .map(|v| payload_buf.extend_from_slice(&v))
+        .unwrap();
 
     let cose_bytes = build_cose_mac0_with_payload(&payload_buf, &alg);
     assert!(Decoder::with_algorithm(&alg).decode(&cose_bytes).is_err());

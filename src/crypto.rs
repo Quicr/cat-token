@@ -359,15 +359,24 @@ fn create_cose_structure(
     body_protected: &[u8],
     payload: &[u8],
 ) -> Result<Vec<u8>, CatError> {
-    let structure = ciborium::Value::Array(vec![
-        ciborium::Value::Text(context.to_string()),
-        ciborium::Value::Bytes(body_protected.to_vec()),
-        ciborium::Value::Bytes(vec![]), // external_aad
-        ciborium::Value::Bytes(payload.to_vec()),
-    ]);
-    let mut buf = Vec::new();
-    ciborium::ser::into_writer(&structure, &mut buf)
-        .map_err(|e| CatError::InvalidCbor(e.to_string()))?;
+    use crate::cbor::{head_len, write_array_header, write_bytes, write_text};
+    // [context, body_protected, external_aad = h'', payload], written
+    // straight into a buffer of the exact final size.
+    let size = 1
+        + head_len(context.len() as u64)
+        + context.len()
+        + head_len(body_protected.len() as u64)
+        + body_protected.len()
+        + 1
+        + head_len(payload.len() as u64)
+        + payload.len();
+    let mut buf = Vec::with_capacity(size);
+    write_array_header(&mut buf, 4);
+    write_text(&mut buf, context);
+    write_bytes(&mut buf, body_protected);
+    write_bytes(&mut buf, &[]);
+    write_bytes(&mut buf, payload);
+    debug_assert_eq!(buf.len(), size);
     Ok(buf)
 }
 

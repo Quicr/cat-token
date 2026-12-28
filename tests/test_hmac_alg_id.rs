@@ -38,27 +38,28 @@ fn test_hmac_token_header_contains_alg_5() {
     let cose_bytes = encode_token(&token, &alg).unwrap();
 
     // Parse the COSE_Mac0 structure to extract the protected header
-    let value: ciborium::Value = ciborium::de::from_reader(cose_bytes.as_slice()).unwrap();
+    let value: cat_token::cbor::Value = cat_token::cbor::from_slice(cose_bytes.as_slice()).unwrap();
     let arr = match value {
-        ciborium::Value::Tag(17, inner) => match *inner {
-            ciborium::Value::Array(a) => a,
+        cat_token::cbor::Value::Tag(17, inner) => match *inner {
+            cat_token::cbor::Value::Array(a) => a,
             _ => panic!("expected COSE array"),
         },
         _ => panic!("expected COSE_Mac0 tag 17"),
     };
 
     let header_cbor = match &arr[0] {
-        ciborium::Value::Bytes(b) => b.clone(),
+        cat_token::cbor::Value::Bytes(b) => b.clone(),
         _ => panic!("expected bytes"),
     };
 
-    let header: ciborium::Value = ciborium::de::from_reader(header_cbor.as_slice()).unwrap();
-    if let ciborium::Value::Map(map) = header {
+    let header: cat_token::cbor::Value =
+        cat_token::cbor::from_slice(header_cbor.as_slice()).unwrap();
+    if let cat_token::cbor::Value::Map(map) = header {
         for (k, v) in &map {
-            if let ciborium::Value::Integer(key_int) = k {
+            if let cat_token::cbor::Value::Integer(key_int) = k {
                 let key_val: i64 = (*key_int).try_into().unwrap();
                 if key_val == 1
-                    && let ciborium::Value::Integer(alg_val) = v
+                    && let cat_token::cbor::Value::Integer(alg_val) = v
                 {
                     let alg_id: i64 = (*alg_val).try_into().unwrap();
                     assert_eq!(alg_id, 5, "HMAC header must contain alg=5");

@@ -20,15 +20,15 @@ fn test_catv_roundtrip_encoding() {
     let cwt = Cwt::new(ALG_ES256, token);
     let payload = cwt.encode_payload().unwrap();
 
-    let value: ciborium::Value = ciborium::de::from_reader(payload.as_slice()).unwrap();
-    if let ciborium::Value::Map(map) = value {
+    let value: cat_token::cbor::Value = cat_token::cbor::from_slice(payload.as_slice()).unwrap();
+    if let cat_token::cbor::Value::Map(map) = value {
         for (k, v) in &map {
-            if let ciborium::Value::Integer(key_int) = k {
+            if let cat_token::cbor::Value::Integer(key_int) = k {
                 let key_val: i64 = (*key_int).try_into().unwrap();
                 if key_val == 310 {
                     // CLAIM_CATV
                     assert!(
-                        matches!(v, ciborium::Value::Integer(_)),
+                        matches!(v, cat_token::cbor::Value::Integer(_)),
                         "catv must encode as CBOR integer, got {:?}",
                         v
                     );
@@ -147,15 +147,15 @@ fn test_catgeoalt_cbor_is_array() {
     let cwt = Cwt::new(ALG_ES256, token);
     let payload = cwt.encode_payload().unwrap();
 
-    let value: ciborium::Value = ciborium::de::from_reader(payload.as_slice()).unwrap();
-    if let ciborium::Value::Map(map) = value {
+    let value: cat_token::cbor::Value = cat_token::cbor::from_slice(payload.as_slice()).unwrap();
+    if let cat_token::cbor::Value::Map(map) = value {
         for (k, v) in &map {
-            if let ciborium::Value::Integer(key_int) = k {
+            if let cat_token::cbor::Value::Integer(key_int) = k {
                 let key_val: i64 = (*key_int).try_into().unwrap();
                 if key_val == 318 {
                     // CLAIM_CATGEOALT
                     match v {
-                        ciborium::Value::Array(arr) => {
+                        cat_token::cbor::Value::Array(arr) => {
                             assert_eq!(arr.len(), 2, "catgeoalt must be [altitude, deviation]");
                         }
                         _ => panic!("catgeoalt must encode as CBOR array, got {:?}", v),
@@ -189,15 +189,15 @@ fn test_cattpk_cbor_is_bstr() {
     let cwt = Cwt::new(ALG_ES256, token);
     let payload = cwt.encode_payload().unwrap();
 
-    let value: ciborium::Value = ciborium::de::from_reader(payload.as_slice()).unwrap();
-    if let ciborium::Value::Map(map) = value {
+    let value: cat_token::cbor::Value = cat_token::cbor::from_slice(payload.as_slice()).unwrap();
+    if let cat_token::cbor::Value::Map(map) = value {
         for (k, v) in &map {
-            if let ciborium::Value::Integer(key_int) = k {
+            if let cat_token::cbor::Value::Integer(key_int) = k {
                 let key_val: i64 = (*key_int).try_into().unwrap();
                 if key_val == 319 {
                     // CLAIM_CATTPK
                     assert!(
-                        matches!(v, ciborium::Value::Bytes(_)),
+                        matches!(v, cat_token::cbor::Value::Bytes(_)),
                         "cattpk must encode as CBOR bstr, got {:?}",
                         v
                     );

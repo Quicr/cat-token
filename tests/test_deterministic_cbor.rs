@@ -4,20 +4,18 @@ use cat_token::*;
 
 fn build_cbor_map(pairs: &[(i64, &str)]) -> Vec<u8> {
     let mut buf = Vec::new();
-    ciborium::ser::into_writer(
-        &ciborium::Value::Map(
-            pairs
-                .iter()
-                .map(|(k, v)| {
-                    (
-                        ciborium::Value::Integer((*k).into()),
-                        ciborium::Value::Text(v.to_string()),
-                    )
-                })
-                .collect(),
-        ),
-        &mut buf,
-    )
+    cat_token::cbor::to_vec_in_order(&cat_token::cbor::Value::Map(
+        pairs
+            .iter()
+            .map(|(k, v)| {
+                (
+                    cat_token::cbor::Value::Integer((*k).into()),
+                    cat_token::cbor::Value::Text(v.to_string()),
+                )
+            })
+            .collect(),
+    ))
+    .map(|v| buf.extend_from_slice(&v))
     .unwrap();
     buf
 }
@@ -38,22 +36,24 @@ fn test_sorted_keys_accepted() {
 #[test]
 fn test_duplicate_keys_rejected() {
     // Adjacent duplicate key 1 — both in sorted position
-    let map = ciborium::Value::Map(vec![
+    let map = cat_token::cbor::Value::Map(vec![
         (
-            ciborium::Value::Integer(1.into()),
-            ciborium::Value::Text("issuer1".to_string()),
+            cat_token::cbor::Value::Integer(1.into()),
+            cat_token::cbor::Value::Text("issuer1".to_string()),
         ),
         (
-            ciborium::Value::Integer(1.into()),
-            ciborium::Value::Text("issuer2".to_string()),
+            cat_token::cbor::Value::Integer(1.into()),
+            cat_token::cbor::Value::Text("issuer2".to_string()),
         ),
         (
-            ciborium::Value::Integer(3.into()),
-            ciborium::Value::Text("audience".to_string()),
+            cat_token::cbor::Value::Integer(3.into()),
+            cat_token::cbor::Value::Text("audience".to_string()),
         ),
     ]);
     let mut cbor = Vec::new();
-    ciborium::ser::into_writer(&map, &mut cbor).unwrap();
+    cat_token::cbor::to_vec_in_order(&map)
+        .map(|v| cbor.extend_from_slice(&v))
+        .unwrap();
 
     let result = Cwt::decode_payload(&cbor);
     assert!(result.is_err());
@@ -68,18 +68,20 @@ fn test_duplicate_keys_rejected() {
 #[test]
 fn test_unsorted_keys_rejected() {
     // Keys in descending order: 3, 1 — violates RFC 8949 §4.2.1
-    let map = ciborium::Value::Map(vec![
+    let map = cat_token::cbor::Value::Map(vec![
         (
-            ciborium::Value::Integer(3.into()),
-            ciborium::Value::Text("audience".to_string()),
+            cat_token::cbor::Value::Integer(3.into()),
+            cat_token::cbor::Value::Text("audience".to_string()),
         ),
         (
-            ciborium::Value::Integer(1.into()),
-            ciborium::Value::Text("https://issuer.example.com".to_string()),
+            cat_token::cbor::Value::Integer(1.into()),
+            cat_token::cbor::Value::Text("https://issuer.example.com".to_string()),
         ),
     ]);
     let mut cbor = Vec::new();
-    ciborium::ser::into_writer(&map, &mut cbor).unwrap();
+    cat_token::cbor::to_vec_in_order(&map)
+        .map(|v| cbor.extend_from_slice(&v))
+        .unwrap();
 
     let result = Cwt::decode_payload(&cbor);
     assert!(result.is_err());
@@ -101,7 +103,9 @@ fn test_single_key_accepted() {
 #[test]
 fn test_empty_map_accepted() {
     let mut cbor = Vec::new();
-    ciborium::ser::into_writer(&ciborium::Value::Map(vec![]), &mut cbor).unwrap();
+    cat_token::cbor::to_vec_in_order(&cat_token::cbor::Value::Map(vec![]))
+        .map(|v| cbor.extend_from_slice(&v))
+        .unwrap();
     let result = Cwt::decode_payload(&cbor);
     assert!(result.is_ok());
 }
@@ -118,33 +122,37 @@ fn test_many_sorted_keys_accepted() {
 fn test_canonical_ordering_positive_before_negative() {
     // RFC 8949 §4.2.1: non-negative (major type 0) sorts before negative (major type 1).
     // Correct canonical order: 0, 1, ..., -1, -2, ...
-    let correct_map = ciborium::Value::Map(vec![
+    let correct_map = cat_token::cbor::Value::Map(vec![
         (
-            ciborium::Value::Integer(1.into()),
-            ciborium::Value::Text("positive".to_string()),
+            cat_token::cbor::Value::Integer(1.into()),
+            cat_token::cbor::Value::Text("positive".to_string()),
         ),
         (
-            ciborium::Value::Integer((-1_i64).into()),
-            ciborium::Value::Text("negative".to_string()),
+            cat_token::cbor::Value::Integer((-1_i64).into()),
+            cat_token::cbor::Value::Text("negative".to_string()),
         ),
     ]);
     let mut cbor = Vec::new();
-    ciborium::ser::into_writer(&correct_map, &mut cbor).unwrap();
+    cat_token::cbor::to_vec_in_order(&correct_map)
+        .map(|v| cbor.extend_from_slice(&v))
+        .unwrap();
     assert!(Cwt::decode_payload(&cbor).is_ok());
 
     // Wrong order: negative before positive must be rejected
-    let wrong_map = ciborium::Value::Map(vec![
+    let wrong_map = cat_token::cbor::Value::Map(vec![
         (
-            ciborium::Value::Integer((-1_i64).into()),
-            ciborium::Value::Text("negative".to_string()),
+            cat_token::cbor::Value::Integer((-1_i64).into()),
+            cat_token::cbor::Value::Text("negative".to_string()),
         ),
         (
-            ciborium::Value::Integer(1.into()),
-            ciborium::Value::Text("positive".to_string()),
+            cat_token::cbor::Value::Integer(1.into()),
+            cat_token::cbor::Value::Text("positive".to_string()),
         ),
     ]);
     let mut cbor2 = Vec::new();
-    ciborium::ser::into_writer(&wrong_map, &mut cbor2).unwrap();
+    cat_token::cbor::to_vec_in_order(&wrong_map)
+        .map(|v| cbor2.extend_from_slice(&v))
+        .unwrap();
     assert!(Cwt::decode_payload(&cbor2).is_err());
 }
 
@@ -152,26 +160,28 @@ fn test_canonical_ordering_positive_before_negative() {
 fn test_canonical_ordering_multiple_negatives() {
     // RFC 8949 §4.2.1: non-negative keys before negative, ascending within each group
     // Use high custom claim keys to avoid collision with known claims
-    let correct_map = ciborium::Value::Map(vec![
+    let correct_map = cat_token::cbor::Value::Map(vec![
         (
-            ciborium::Value::Integer(1000.into()),
-            ciborium::Value::Integer(0.into()),
+            cat_token::cbor::Value::Integer(1000.into()),
+            cat_token::cbor::Value::Integer(0.into()),
         ),
         (
-            ciborium::Value::Integer(1001.into()),
-            ciborium::Value::Integer(1.into()),
+            cat_token::cbor::Value::Integer(1001.into()),
+            cat_token::cbor::Value::Integer(1.into()),
         ),
         (
-            ciborium::Value::Integer((-1_i64).into()),
-            ciborium::Value::Integer(2.into()),
+            cat_token::cbor::Value::Integer((-1_i64).into()),
+            cat_token::cbor::Value::Integer(2.into()),
         ),
         (
-            ciborium::Value::Integer((-2_i64).into()),
-            ciborium::Value::Integer(3.into()),
+            cat_token::cbor::Value::Integer((-2_i64).into()),
+            cat_token::cbor::Value::Integer(3.into()),
         ),
     ]);
     let mut cbor = Vec::new();
-    ciborium::ser::into_writer(&correct_map, &mut cbor).unwrap();
+    cat_token::cbor::to_vec_in_order(&correct_map)
+        .map(|v| cbor.extend_from_slice(&v))
+        .unwrap();
     assert!(Cwt::decode_payload(&cbor).is_ok());
 }
 

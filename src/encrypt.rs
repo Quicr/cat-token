@@ -7,12 +7,11 @@
 //! working memory under adversarial input.
 
 use crate::CatError;
+use crate::cbor::{self, Decoder, Value, structure_err};
 use aes_gcm::{
     Aes128Gcm, Aes256Gcm, KeyInit, Nonce,
     aead::{Aead, AeadCore, OsRng},
 };
-use ciborium::Value;
-use std::io::Cursor;
 
 const COSE_TAG_ENCRYPT0: u64 = 16;
 const ALG_A128GCM: i64 = 1;
@@ -49,23 +48,18 @@ impl EncryptionAlgorithm {
 }
 
 fn build_enc_structure(protected: &[u8]) -> Result<Vec<u8>, CatError> {
-    let structure = Value::Array(vec![
-        Value::Text("Encrypt0".to_string()),
-        Value::Bytes(protected.to_vec()),
-        Value::Bytes(vec![]),
-    ]);
-    let mut buf = Vec::new();
-    ciborium::ser::into_writer(&structure, &mut buf)
-        .map_err(|e| CatError::InvalidCbor(e.to_string()))?;
+    // Enc_structure = ["Encrypt0", protected, external_aad = h'']
+    let mut buf = Vec::with_capacity(protected.len() + 16);
+    cbor::write_array_header(&mut buf, 3);
+    cbor::write_text(&mut buf, "Encrypt0");
+    cbor::write_bytes(&mut buf, protected);
+    cbor::write_bytes(&mut buf, &[]);
     Ok(buf)
 }
 
 fn encode_protected_header(alg_id: i64) -> Result<Vec<u8>, CatError> {
     let map = vec![(Value::Integer(1.into()), Value::Integer(alg_id.into()))];
-    let mut buf = Vec::new();
-    ciborium::ser::into_writer(&Value::Map(map), &mut buf)
-        .map_err(|e| CatError::InvalidCbor(e.to_string()))?;
-    Ok(buf)
+    cbor::to_vec(&Value::Map(map))
 }
 
 /// Encrypt plaintext as COSE_Encrypt0 (tag 16) per RFC 9052 §5.
@@ -130,11 +124,7 @@ pub fn cose_encrypt0(
     ]);
 
     let tagged = Value::Tag(COSE_TAG_ENCRYPT0, Box::new(cose_array));
-    let mut buffer = Vec::new();
-    ciborium::ser::into_writer(&tagged, &mut buffer)
-        .map_err(|e| CatError::InvalidCbor(e.to_string()))?;
-
-    Ok(buffer)
+    cbor::to_vec(&tagged)
 }
 
 /// Decrypt a COSE_Encrypt0 structure. Applies [`MAX_ENCRYPT0_SIZE`] to the
@@ -164,55 +154,35 @@ pub fn cose_decrypt0_with_max_plaintext(
         )));
     }
 
-    let mut cursor = Cursor::new(cose_bytes);
-    let value: Value = ciborium::de::from_reader_with_recursion_limit(
-        &mut cursor,
-        crate::cwt::CBOR_MAX_RECURSION_DEPTH,
-    )
-    .map_err(|e| CatError::InvalidCbor(e.to_string()))?;
-
-    if (cursor.position() as usize) != cose_bytes.len() {
-        return Err(CatError::InvalidCbor(format!(
-            "trailing bytes after COSE_Encrypt0: {} bytes consumed out of {}",
-            cursor.position(),
-            cose_bytes.len()
-        )));
+    // COSE_Encrypt0 = 16([protected: bstr, unprotected: map, ciphertext: bstr]),
+    // read in place without copying the ciphertext.
+    let mut d = Decoder::new(cose_bytes);
+    if d.tag().map_err(structure_err)? != COSE_TAG_ENCRYPT0 {
+        return Err(CatError::InvalidTokenFormat);
     }
+    if d.array_len().map_err(structure_err)? != 3 {
+        return Err(CatError::InvalidTokenFormat);
+    }
+    let protected = d.bytes().map_err(structure_err)?;
+    if d.peek_major() != Some(5) {
+        return Err(CatError::InvalidTokenFormat);
+    }
+    let unprotected = d
+        .value(2, crate::cwt::CBOR_MAX_RECURSION_DEPTH)
+        .map_err(structure_err)?;
+    let ciphertext = d.bytes().map_err(structure_err)?;
+    d.finish()?;
 
-    let arr = match value {
-        Value::Tag(tag, inner) if tag == COSE_TAG_ENCRYPT0 => match *inner {
-            Value::Array(a) if a.len() == 3 => a,
-            _ => return Err(CatError::InvalidTokenFormat),
-        },
-        _ => return Err(CatError::InvalidTokenFormat),
-    };
-
-    let protected = match &arr[0] {
-        Value::Bytes(b) => b.clone(),
-        _ => return Err(CatError::InvalidTokenFormat),
-    };
-
-    let nonce_bytes = match &arr[1] {
-        Value::Map(map) => {
-            let mut nonce = None;
-            for (k, v) in map {
-                if let Value::Integer(ki) = k {
-                    let key_val: i64 =
-                        (*ki).try_into().map_err(|_| CatError::InvalidTokenFormat)?;
-                    if key_val == 5
-                        && let Value::Bytes(b) = v
-                    {
-                        nonce = Some(b.clone());
-                    }
+    let nonce_bytes = match &unprotected {
+        Value::Map(map) => map
+            .iter()
+            .find_map(|(k, v)| match (k, v) {
+                (Value::Integer(k), Value::Bytes(b)) if i64::try_from(*k) == Ok(5) => {
+                    Some(b.as_slice())
                 }
-            }
-            nonce.ok_or(CatError::InvalidTokenFormat)?
-        }
-        _ => return Err(CatError::InvalidTokenFormat),
-    };
-
-    let ciphertext = match &arr[2] {
-        Value::Bytes(b) => b.clone(),
+                _ => None,
+            })
+            .ok_or(CatError::InvalidTokenFormat)?,
         _ => return Err(CatError::InvalidTokenFormat),
     };
 
@@ -227,11 +197,7 @@ pub fn cose_decrypt0_with_max_plaintext(
         )));
     }
 
-    let header_val: Value = ciborium::de::from_reader_with_recursion_limit(
-        protected.as_slice(),
-        crate::cwt::CBOR_MAX_RECURSION_DEPTH,
-    )
-    .map_err(|e| CatError::InvalidCbor(e.to_string()))?;
+    let header_val = cbor::from_slice(protected)?;
     let alg_id = match header_val {
         Value::Map(map) => {
             let mut alg = None;
@@ -250,7 +216,7 @@ pub fn cose_decrypt0_with_max_plaintext(
         _ => return Err(CatError::InvalidTokenFormat),
     };
 
-    let aad = build_enc_structure(&protected)?;
+    let aad = build_enc_structure(protected)?;
 
     if nonce_bytes.len() != 12 {
         return Err(CatError::KeyOperationFailed(format!(
@@ -263,12 +229,12 @@ pub fn cose_decrypt0_with_max_plaintext(
         ALG_A128GCM => {
             let cipher = Aes128Gcm::new_from_slice(key)
                 .map_err(|e| CatError::KeyOperationFailed(e.to_string()))?;
-            let nonce = Nonce::from_slice(&nonce_bytes);
+            let nonce = Nonce::from_slice(nonce_bytes);
             cipher
                 .decrypt(
                     nonce,
                     aes_gcm::aead::Payload {
-                        msg: &ciphertext,
+                        msg: ciphertext,
                         aad: &aad,
                     },
                 )
@@ -279,12 +245,12 @@ pub fn cose_decrypt0_with_max_plaintext(
         ALG_A256GCM => {
             let cipher = Aes256Gcm::new_from_slice(key)
                 .map_err(|e| CatError::KeyOperationFailed(e.to_string()))?;
-            let nonce = Nonce::from_slice(&nonce_bytes);
+            let nonce = Nonce::from_slice(nonce_bytes);
             cipher
                 .decrypt(
                     nonce,
                     aes_gcm::aead::Payload {
-                        msg: &ciphertext,
+                        msg: ciphertext,
                         aad: &aad,
                     },
                 )

@@ -29,6 +29,8 @@ Included:
 
 Excluded from this profile:
 
+- Non-deterministic CBOR from lenient encoders (see [CBOR encoding](#cbor-encoding)).
+
 - Full RFC 5280 X.509 path validation. The `cattpk` claim is a *pin post-check*
   that runs only after a caller-supplied `PathValidator` has authenticated
   the peer.
@@ -38,6 +40,31 @@ Excluded from this profile:
 - Distributed replay-store semantics. Replay guards are represented by the
   `ReplayGuard` trait so a caller can back them with any store; the crate
   ships an in-memory implementation only for testing.
+
+## CBOR encoding
+
+Every CBOR structure is read and written by `cat_token::cbor`, which
+accepts only RFC 8949 §4.2.1 core deterministic encoding. This covers the
+COSE envelope, the protected and unprotected headers, the CWT payload,
+composite claim sets, DPoP CWT proofs and COSE_Encrypt0.
+
+| Rule | Rejected on input |
+| --- | --- |
+| Integer arguments, lengths and tag numbers in shortest form | `0x1801` for 1, `0x5801aa` for `h'aa'` |
+| Definite lengths only | indefinite strings, arrays and maps; stray `break` |
+| Floats in the shortest width that is exact (half / single / double) | 0.5 as a single or double; NaN in any width |
+| Map keys in strictly ascending bytewise order of their encodings, at every depth | unsorted keys, duplicate keys |
+| Map keys are integers, byte strings or text strings | float, simple, array, map and tagged keys |
+| Simple values `false`, `true`, `null` only | `undefined`, every other simple value |
+| Valid UTF-8 text | invalid or surrogate code points |
+| One item per buffer, at most 32 levels of arrays / maps / tags | trailing bytes, deeper nesting |
+
+Because each accepted value has exactly one encoding, decoding and
+re-encoding an accepted token reproduces its bytes. That includes the parts
+the signature does not cover. A relay can therefore use token bytes (or a
+hash of them) as an identity, and no party can mint a byte-distinct copy of
+a valid token. The encoder always emits this form: it sorts every map and
+refuses duplicate keys and NaN.
 
 ## Supported forms matrix
 

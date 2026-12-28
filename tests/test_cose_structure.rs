@@ -58,34 +58,34 @@ fn test_cose_signing_input_is_cbor_array() {
     let signing_input = crypto::create_signing_input(&header, &payload, ALG_ES256).unwrap();
 
     // The signing input must be a valid CBOR array
-    let value: ciborium::Value = ciborium::de::from_reader(signing_input.as_slice())
+    let value: cat_token::cbor::Value = cat_token::cbor::from_slice(signing_input.as_slice())
         .expect("signing input must be valid CBOR");
 
     match value {
-        ciborium::Value::Array(arr) => {
+        cat_token::cbor::Value::Array(arr) => {
             assert_eq!(arr.len(), 4, "COSE structure must have 4 elements");
 
             // Element 0: context string
             match &arr[0] {
-                ciborium::Value::Text(s) => assert_eq!(s, "Signature1"),
+                cat_token::cbor::Value::Text(s) => assert_eq!(s, "Signature1"),
                 _ => panic!("Element 0 must be text"),
             }
 
             // Element 1: body_protected (bstr containing the header CBOR)
             match &arr[1] {
-                ciborium::Value::Bytes(b) => assert_eq!(b, &header),
+                cat_token::cbor::Value::Bytes(b) => assert_eq!(b, &header),
                 _ => panic!("Element 1 must be bstr"),
             }
 
             // Element 2: external_aad (empty bstr)
             match &arr[2] {
-                ciborium::Value::Bytes(b) => assert!(b.is_empty()),
+                cat_token::cbor::Value::Bytes(b) => assert!(b.is_empty()),
                 _ => panic!("Element 2 must be empty bstr"),
             }
 
             // Element 3: payload (bstr containing the payload CBOR)
             match &arr[3] {
-                ciborium::Value::Bytes(b) => assert_eq!(b, &payload),
+                cat_token::cbor::Value::Bytes(b) => assert_eq!(b, &payload),
                 _ => panic!("Element 3 must be bstr"),
             }
         }
@@ -100,12 +100,12 @@ fn test_cose_mac0_context_string_for_hmac() {
 
     let signing_input = crypto::create_signing_input(&header, &payload, ALG_HMAC256_256).unwrap();
 
-    let value: ciborium::Value = ciborium::de::from_reader(signing_input.as_slice())
+    let value: cat_token::cbor::Value = cat_token::cbor::from_slice(signing_input.as_slice())
         .expect("signing input must be valid CBOR");
 
     match value {
-        ciborium::Value::Array(arr) => match &arr[0] {
-            ciborium::Value::Text(s) => assert_eq!(s, "MAC0"),
+        cat_token::cbor::Value::Array(arr) => match &arr[0] {
+            cat_token::cbor::Value::Text(s) => assert_eq!(s, "MAC0"),
             _ => panic!("Element 0 must be text"),
         },
         _ => panic!("MAC input must be a CBOR array"),

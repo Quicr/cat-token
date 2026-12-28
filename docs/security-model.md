@@ -16,6 +16,15 @@ token. Concretely:
   exactly one form and rejects the rest. See `docs/PROFILE.md` for the
   matrix. This eliminates whole classes of parser-differential attacks
   between issuer and relay.
+- **Deterministic CBOR only.** The in-crate decoder (`cat_token::cbor`)
+  rejects every non-canonical encoding (non-minimal heads, indefinite
+  lengths, non-shortest floats, NaN, unsorted or duplicate map keys).
+  The COSE envelope and unprotected header are not covered by the
+  signature, so this is what stops anyone on the path from minting
+  byte-distinct copies of a valid token. The same decoder serves the
+  pre-verification `iss` peek and the full decode, so the two cannot
+  disagree on what a payload means. Lengths are checked against the
+  bytes that remain before anything is allocated.
 - **Recursion budget clamped.** CBOR decode recursion is capped at
   `CBOR_MAX_RECURSION_DEPTH = 32` for every entry point (COSE
   envelope, header extraction, DPoP CBOR payload, COSE_Encrypt0

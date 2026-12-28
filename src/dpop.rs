@@ -774,7 +774,7 @@ fn looks_like_jwt(bytes: &[u8]) -> bool {
 #[cfg(feature = "moqt")]
 pub mod cwt {
     use super::*;
-    use ciborium::Value;
+    use crate::cbor::{self, Decoder, Value, structure_err};
 
     pub(super) fn encode(proof: &DpopProof) -> Result<Vec<u8>, CatError> {
         let SignedInput {
@@ -786,18 +786,12 @@ pub mod cwt {
             proof.signed_bytes.clone()
         };
 
-        let arr = Value::Array(vec![
-            Value::Bytes(header_cbor),
-            Value::Map(vec![]),
-            Value::Bytes(payload_cbor),
-            Value::Bytes(proof.signature.clone()),
-        ]);
-        let tagged = Value::Tag(COSE_TAG_SIGN1, Box::new(arr));
-
-        let mut buf = Vec::new();
-        ciborium::ser::into_writer(&tagged, &mut buf)
-            .map_err(|e| CatError::InvalidCbor(e.to_string()))?;
-        Ok(buf)
+        Ok(crate::token::write_cose_envelope(
+            COSE_TAG_SIGN1,
+            &header_cbor,
+            &payload_cbor,
+            &proof.signature,
+        ))
     }
 
     /// Deserialize a single CBOR item and reject trailing data. Every
@@ -807,18 +801,7 @@ pub mod cwt {
     /// alternative interpretations, so we fail closed rather than silently
     /// truncate.
     fn decode_one(bytes: &[u8]) -> Result<Value, CatError> {
-        let mut cursor = std::io::Cursor::new(bytes);
-        let value: Value = ciborium::de::from_reader_with_recursion_limit(
-            &mut cursor,
-            crate::cwt::CBOR_MAX_RECURSION_DEPTH,
-        )
-        .map_err(|e| CatError::InvalidCbor(e.to_string()))?;
-        if (cursor.position() as usize) < bytes.len() {
-            return Err(CatError::InvalidCbor(
-                "trailing bytes after CBOR item".to_string(),
-            ));
-        }
-        Ok(value)
+        cbor::from_slice_with_max_depth(bytes, crate::cwt::CBOR_MAX_RECURSION_DEPTH)
     }
 
     /// Convert a CBOR map into a `(i64, Value)` list, rejecting non-integer
@@ -853,49 +836,33 @@ pub mod cwt {
             return Err(CatError::InvalidTokenFormat);
         }
 
-        let value = decode_one(bytes)?;
-
-        let arr = match value {
-            Value::Tag(tag, inner) => {
-                if tag != COSE_TAG_SIGN1 {
-                    return Err(CatError::InvalidTokenFormat);
-                }
-                match *inner {
-                    Value::Array(a) if a.len() == 4 => a,
-                    _ => return Err(CatError::InvalidTokenFormat),
-                }
-            }
-            _ => return Err(CatError::InvalidTokenFormat),
-        };
-
-        let mut it = arr.into_iter();
-        let header_bytes = match it.next() {
-            Some(Value::Bytes(b)) => b,
-            _ => return Err(CatError::InvalidTokenFormat),
-        };
-        match it.next() {
-            Some(Value::Map(m)) if m.is_empty() => {}
-            _ => return Err(CatError::InvalidTokenFormat),
+        // 18([protected: bstr, unprotected: {}, payload: bstr, signature: bstr])
+        let mut d = Decoder::new(bytes);
+        if d.tag().map_err(structure_err)? != COSE_TAG_SIGN1 {
+            return Err(CatError::InvalidTokenFormat);
         }
-        let payload_bytes = match it.next() {
-            Some(Value::Bytes(b)) => b,
-            _ => return Err(CatError::InvalidTokenFormat),
-        };
-        let signature = match it.next() {
-            Some(Value::Bytes(b)) => b,
-            _ => return Err(CatError::InvalidTokenFormat),
-        };
+        if d.array_len().map_err(structure_err)? != 4 {
+            return Err(CatError::InvalidTokenFormat);
+        }
+        let header_bytes = d.bytes().map_err(structure_err)?;
+        if d.peek_byte() != Some(0xa0) {
+            return Err(CatError::InvalidTokenFormat);
+        }
+        d.skip(2, crate::cwt::CBOR_MAX_RECURSION_DEPTH)?;
+        let payload_bytes = d.bytes().map_err(structure_err)?;
+        let signature = d.bytes().map_err(structure_err)?.to_vec();
+        d.finish()?;
 
-        let header = decode_header(&header_bytes)?;
-        let payload = decode_payload(&payload_bytes)?;
+        let header = decode_header(header_bytes)?;
+        let payload = decode_payload(payload_bytes)?;
 
         Ok(DpopProof {
             header,
             payload,
             signature,
             signed_bytes: SignedInput {
-                header_cbor: header_bytes,
-                payload_cbor: payload_bytes,
+                header_cbor: header_bytes.to_vec(),
+                payload_cbor: payload_bytes.to_vec(),
             },
             wire_format: DpopWireFormat::Cwt,
             jkt_cache: std::sync::OnceLock::new(),
@@ -937,10 +904,7 @@ pub mod cwt {
                 Value::Text(header.typ.clone()),
             ),
         ];
-        let mut buf = Vec::new();
-        ciborium::ser::into_writer(&Value::Map(entries), &mut buf)
-            .map_err(|e| CatError::InvalidCbor(e.to_string()))?;
-        Ok(buf)
+        cbor::to_vec(&Value::Map(entries))
     }
 
     fn decode_header(bytes: &[u8]) -> Result<DpopHeader, CatError> {
@@ -1015,10 +979,7 @@ pub mod cwt {
             ));
         }
 
-        let mut buf = Vec::new();
-        ciborium::ser::into_writer(&Value::Map(entries), &mut buf)
-            .map_err(|e| CatError::InvalidCbor(e.to_string()))?;
-        Ok(buf)
+        cbor::to_vec(&Value::Map(entries))
     }
 
     fn decode_payload(bytes: &[u8]) -> Result<DpopPayload, CatError> {
@@ -1593,8 +1554,8 @@ pub mod jwt {
             payload,
             signature,
             signed_bytes: SignedInput {
-                header_cbor: header_bytes,
-                payload_cbor: payload_bytes,
+                header_cbor: header_bytes.to_vec(),
+                payload_cbor: payload_bytes.to_vec(),
             },
             wire_format: DpopWireFormat::Jwt,
             jkt_cache: std::sync::OnceLock::new(),
@@ -2802,9 +2763,9 @@ mod tests {
     #[cfg(feature = "moqt")]
     #[test]
     fn test_decode_rejects_duplicate_header_key() {
-        use ciborium::Value;
-        // Build a header map with a duplicate `alg` key. `ciborium` allows
-        // this at the CBOR layer — our parser must reject it.
+        use crate::cbor::Value;
+        // Build a header map with a duplicate `alg` key. The in-order
+        // encoder emits it verbatim — the decoder must reject it.
         let jwk = Jwk::from_es256_verifying_key(
             Es256Algorithm::new_with_key_pair().unwrap().verifying_key(),
         )
@@ -2825,8 +2786,7 @@ mod tests {
                 Value::Text(DPOP_TYP.to_string()),
             ),
         ]);
-        let mut hbuf = Vec::new();
-        ciborium::ser::into_writer(&header, &mut hbuf).unwrap();
+        let hbuf = crate::cbor::to_vec_in_order(&header).unwrap();
         let arr = Value::Array(vec![
             Value::Bytes(hbuf),
             Value::Map(vec![]),
@@ -2834,11 +2794,10 @@ mod tests {
             Value::Bytes(vec![]),
         ]);
         let tagged = Value::Tag(COSE_TAG_SIGN1, Box::new(arr));
-        let mut buf = Vec::new();
-        ciborium::ser::into_writer(&tagged, &mut buf).unwrap();
+        let buf = crate::cbor::to_vec(&tagged).unwrap();
         let err = DpopProof::decode(&buf).unwrap_err();
         assert!(
-            matches!(&err, CatError::InvalidCbor(msg) if msg.contains("duplicate")),
+            matches!(&err, CatError::InvalidCbor(msg) if msg.to_lowercase().contains("duplicate")),
             "duplicate map keys must be rejected: {err:?}"
         );
     }
@@ -2846,7 +2805,7 @@ mod tests {
     #[cfg(feature = "moqt")]
     #[test]
     fn test_decode_rejects_text_cti() {
-        use ciborium::Value;
+        use crate::cbor::Value;
         let alg = Es256Algorithm::new_with_key_pair().unwrap();
         let jwk = Jwk::from_es256_verifying_key(alg.verifying_key()).unwrap();
         let cose_key = cwt::jwk_to_cose_key(&jwk).unwrap();
@@ -2861,8 +2820,7 @@ mod tests {
                 Value::Text(DPOP_TYP.to_string()),
             ),
         ]);
-        let mut hbuf = Vec::new();
-        ciborium::ser::into_writer(&header, &mut hbuf).unwrap();
+        let hbuf = crate::cbor::to_vec(&header).unwrap();
 
         let actx = Value::Map(vec![
             (
@@ -2890,8 +2848,7 @@ mod tests {
             ),
             (Value::Integer(CWT_CLAIM_ACTX.into()), actx),
         ]);
-        let mut pbuf = Vec::new();
-        ciborium::ser::into_writer(&payload, &mut pbuf).unwrap();
+        let pbuf = crate::cbor::to_vec(&payload).unwrap();
 
         let arr = Value::Array(vec![
             Value::Bytes(hbuf),
@@ -2900,8 +2857,7 @@ mod tests {
             Value::Bytes(vec![]),
         ]);
         let tagged = Value::Tag(COSE_TAG_SIGN1, Box::new(arr));
-        let mut buf = Vec::new();
-        ciborium::ser::into_writer(&tagged, &mut buf).unwrap();
+        let buf = crate::cbor::to_vec(&tagged).unwrap();
 
         let err = DpopProof::decode(&buf).unwrap_err();
         assert!(
@@ -2913,7 +2869,7 @@ mod tests {
     #[cfg(feature = "moqt")]
     #[test]
     fn test_decode_rejects_non_integer_header_key() {
-        use ciborium::Value;
+        use crate::cbor::Value;
         let jwk = Jwk::from_es256_verifying_key(
             Es256Algorithm::new_with_key_pair().unwrap().verifying_key(),
         )
@@ -2936,8 +2892,7 @@ mod tests {
                 Value::Text("junk".to_string()),
             ),
         ]);
-        let mut hbuf = Vec::new();
-        ciborium::ser::into_writer(&header, &mut hbuf).unwrap();
+        let hbuf = crate::cbor::to_vec(&header).unwrap();
         let arr = Value::Array(vec![
             Value::Bytes(hbuf),
             Value::Map(vec![]),
@@ -2945,8 +2900,7 @@ mod tests {
             Value::Bytes(vec![]),
         ]);
         let tagged = Value::Tag(COSE_TAG_SIGN1, Box::new(arr));
-        let mut buf = Vec::new();
-        ciborium::ser::into_writer(&tagged, &mut buf).unwrap();
+        let buf = crate::cbor::to_vec(&tagged).unwrap();
         let err = DpopProof::decode(&buf).unwrap_err();
         assert!(
             matches!(&err, CatError::InvalidCbor(msg) if msg.contains("integer keys")),
