@@ -6,6 +6,8 @@
 // pair in this build. Every test runs for both parameter sets.
 
 #![cfg(all(feature = "pqc", feature = "moqt"))]
+// The RustCrypto-pinned signature test is compiled out under `fips`.
+#![cfg_attr(feature = "fips", allow(dead_code))]
 
 use cat_token::crypto::mldsa::{MlDsaParameterSet, pkcs8};
 use cat_token::crypto::{
@@ -138,6 +140,8 @@ fn providers() -> Vec<&'static dyn CryptoProvider> {
     let mut v: Vec<&'static dyn CryptoProvider> = vec![&RUST_CRYPTO];
     #[cfg(feature = "boringssl")]
     v.push(&cat_token::crypto::BORINGSSL);
+    // A `fips` build refuses keys bound to non-FIPS providers.
+    v.retain(|p| !cat_token::crypto::FIPS_ENFORCED || p.fips_mode());
     v
 }
 
@@ -233,6 +237,8 @@ fn deterministic_and_pinned<K: PqKey>() {
     }
 }
 
+// Pins RustCrypto output, which a `fips` build refuses to run.
+#[cfg(not(feature = "fips"))]
 #[test]
 fn rustcrypto_signatures_are_deterministic_and_pinned() {
     for_each_set!(deterministic_and_pinned);

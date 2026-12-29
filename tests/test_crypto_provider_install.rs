@@ -90,6 +90,11 @@ impl CryptoProvider for Counting {
     fn name(&self) -> &'static str {
         "counting"
     }
+    // A wrapper inherits the FIPS status of what it wraps, so this test
+    // also runs under `--features fips`.
+    fn fips_mode(&self) -> bool {
+        inner().fips_mode()
+    }
     fn sha256(&self, data: &[u8]) -> [u8; 32] {
         COUNTS.sha256.fetch_add(1, Relaxed);
         inner().sha256(data)

@@ -84,7 +84,7 @@ jobs:
           - "moqt,async"
           - "builtin-trie,moqt,async"
           # ML-DSA-65 on the RustCrypto provider, with and without MoQT.
-          # `--all-features` in the boringssl job covers pqc on BoringSSL.
+          # The boringssl job covers pqc on BoringSSL.
           - "pqc"
           - "builtin-trie,moqt,pqc"
 
@@ -123,19 +123,46 @@ jobs:
       if: runner.os == 'macOS'
       run: brew list cmake >/dev/null 2>&1 || brew install cmake
 
-    - name: Clippy (all features, incl. boringssl)
-      run: cargo clippy --locked --all-targets --all-features -- -D warnings
+    # Every feature except `fips`, which needs Linux and Go (fips job).
+    - name: Clippy (all features but fips)
+      run: cargo clippy --locked --all-targets --features qp-trie,async,tokio,boringssl,pqc -- -D warnings
 
     - name: Test with BoringSSL as default provider
       run: cargo test --locked --features boringssl
 
-    - name: Test all features
-      run: cargo test --locked --all-features
+    - name: Test all features but fips
+      run: cargo test --locked --features qp-trie,async,tokio,boringssl,pqc
 
     - name: Vectors stay reproducible under boringssl
       run: |
         cargo run --locked --bin generate-test-vectors --features moqt,boringssl -- --emit draft-md --out /tmp/draft_appendix_a.md
         cargo run --locked --bin generate-test-vectors --features moqt -- --verify --from-file /tmp/draft_appendix_a.md
+
+  fips:
+    # BoringSSL's FIPS module build (`delocate`) is Linux-only and needs Go
+    # at least the version in its go.mod. This is FIPS *mode* as defence in
+    # depth, not a validated module; see docs/CRYPTO-PROVIDERS.md.
+    name: BoringSSL FIPS mode
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+    - name: Install Rust
+      uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+
+    - name: Install Go
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version: '1.27'
+
+    - name: Install build dependencies
+      run: sudo apt-get update && sudo apt-get install -y cmake clang libclang-dev
+
+    - name: Clippy
+      run: cargo clippy --locked --all-targets --features fips,qp-trie,async,tokio,pqc -- -D warnings
+
+    - name: Test in FIPS mode
+      run: cargo test --locked --features fips,qp-trie,async,tokio,pqc
 
   clippy-no-features:
     name: Clippy (no default features)
@@ -216,7 +243,7 @@ jobs:
       run: sudo apt-get update && sudo apt-get install -y cmake clang libclang-dev
 
     - name: Run doc tests
-      run: cargo test --locked --doc --all-features
+      run: cargo test --locked --doc --features qp-trie,async,tokio,boringssl,pqc
 
   draft-vectors:
     name: Draft Vector Emission
@@ -261,7 +288,7 @@ jobs:
       run: sudo apt-get update && sudo apt-get install -y cmake clang libclang-dev
 
     - name: Generate code coverage
-      run: cargo tarpaulin --locked --verbose --all-features --workspace --timeout 120 --out xml
+      run: cargo tarpaulin --locked --verbose --features qp-trie,async,tokio,boringssl,pqc --workspace --timeout 120 --out xml
 
     - name: Upload to codecov.io
       uses: codecov/codecov-action@04b047e8bb82a0c002c8312c1c880fbc6a999d45 # v5

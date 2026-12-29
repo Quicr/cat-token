@@ -212,6 +212,7 @@ impl MlDsaKey {
         set: MlDsaParameterSet,
         provider: &'static dyn CryptoProvider,
     ) -> Result<Self, CatError> {
+        super::provider::check_policy(provider)?;
         Self::from_signer(
             set,
             provider,
@@ -240,6 +241,7 @@ impl MlDsaKey {
         let public_key = public_key_from_spki(set, der).ok_or_else(|| {
             CatError::KeyOperationFailed(format!("invalid {} public key", set.name()))
         })?;
+        super::provider::check_policy(provider)?;
         let verifier = provider.verifying_key_from_spki_der(set.signature_algorithm(), der)?;
         require_algorithm(verifier.algorithm(), set.signature_algorithm())?;
         Ok(Self {
@@ -256,6 +258,7 @@ impl MlDsaKey {
         der: &[u8],
         provider: &'static dyn CryptoProvider,
     ) -> Result<Self, CatError> {
+        super::provider::check_policy(provider)?;
         Self::from_signer(
             set,
             provider,

@@ -31,7 +31,10 @@
 //! Every primitive runs on a pluggable [`crypto::CryptoProvider`]:
 //! RustCrypto by default, BoringSSL with the `boringssl` feature. See
 //! [`crypto::provider`] and `docs/CRYPTO-PROVIDERS.md` for selection,
-//! guarantees, and how to add another library.
+//! guarantees, and how to add another library. The `fips` feature builds
+//! BoringSSL in FIPS mode and refuses every other provider (defence in
+//! depth, not a validation claim); call [`crypto::require_fips_mode`] at
+//! startup.
 //!
 //! ## Post-quantum signatures
 //!

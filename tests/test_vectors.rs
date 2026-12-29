@@ -37,6 +37,7 @@ fn es256_algorithm() -> Es256Algorithm {
         .expect("fixed test key pair is consistent")
 }
 
+#[cfg(not(feature = "fips"))]
 /// ES256 pinned to RustCrypto, whose RFC 6979 deterministic nonces are
 /// what makes the published ES256 vectors byte-reproducible.
 fn es256_algorithm_deterministic() -> Es256Algorithm {
@@ -320,6 +321,9 @@ fn test_vector_token_es256() {
     );
 }
 
+// Byte reproduction needs RustCrypto's deterministic ES256, which a `fips`
+// build refuses; verification of the vectors still runs there.
+#[cfg(not(feature = "fips"))]
 #[test]
 fn test_vector_token_es256_reproduces() {
     let vectors = load_vectors();

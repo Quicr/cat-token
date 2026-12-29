@@ -16,6 +16,7 @@ IETF/NSA guidance and scope.
 |---|---|---|---|
 | `RustCryptoProvider` | always compiled | `p256`, `rsa`, `sha2`, `hmac`, `aes-gcm`, `getrandom` | default |
 | `BoringSslProvider` | `boringssl` | BoringSSL via [`cloudflare/boring`](https://github.com/cloudflare/boring) 5.6 | default when the feature is on |
+| `BoringSslProvider` in FIPS mode | `fips` | the same, built as BoringSSL's FIPS module | the only provider allowed ([§10](#10-fips-mode)) |
 | mbedTLS, CiscoSSL, HSM/PKCS#11, … | — | — | see [Writing a provider](#7-writing-a-provider) |
 
 ---
@@ -233,9 +234,10 @@ RustCrypto signature bytes.
   public key `p256` derived when you built it. To keep all private-key
   math inside BoringSSL, load signing keys with
   `from_private_key_{pem,der}` instead (the `cat-cli` binary does).
-- **`generate_jti`** (DPoP proof IDs) uses `uuid::Uuid::new_v4`, which
-  reads the OS CSPRNG directly. A JTI is a uniqueness nonce, not key
-  material, and the function's signature is infallible.
+- **`generate_jti`** (DPoP proof IDs) formats 16 bytes from the default
+  provider's `fill_random` as a v4 UUID. A JTI is a uniqueness nonce, not
+  key material, and the function's signature is infallible, so it panics
+  if the RNG fails.
 - **Strict DER.** OpenSSL-lineage `d2i_*` parsers ignore trailing
   bytes. The BoringSSL provider rejects anything that isn't a single
   DER `SEQUENCE` (`crypto::is_single_der_sequence`) before parsing, so
@@ -247,9 +249,8 @@ RustCrypto signature bytes.
   when authentication fails. Known gap, present before this change: the
   RustCrypto `hmac` and `aes-gcm` cipher states are stack values that
   aren't explicitly zeroized.
-- **FIPS.** `boring` has a `fips` feature, but it is not wired through
-  cat-token yet. It needs the specific FIPS-validated BoringSSL build
-  and toolchain, which this repository has not tested.
+- **FIPS.** The `fips` feature builds BoringSSL in FIPS mode and refuses
+  every other provider. See [§10](#10-fips-mode).
 
 ---
 
@@ -325,6 +326,8 @@ impl CryptoProvider for MbedTlsProvider {
         -> Result<Vec<u8>, CatError> { /* mbedtls_gcm_crypt_and_tag */ }
     fn aead_open(&self, alg: AeadAlgorithm, key: &[u8], nonce: &[u8], aad: &[u8], ct: &[u8])
         -> Result<Vec<u8>, CatError> { /* mbedtls_gcm_auth_decrypt */ }
+    // Optional, with defaults: `fips_mode` (false) and
+    // `aead_seal_random_nonce` (fill_random + aead_seal). See §10.
 }
 ```
 
@@ -347,6 +350,8 @@ become a default.
 | All methods are thread-safe through `&self` (`Send + Sync`) | Relays verify concurrently. mbedTLS needs `MBEDTLS_THREADING_C` or a per-call context, and its CTR-DRBG needs a mutex |
 | `fill_random` fails rather than returning weak bytes | `catpor` and nonces fail closed on error |
 | `aead_open` releases no plaintext unless the tag verifies | Standard AEAD contract; wipe scratch buffers on failure |
+| `aead_seal_random_nonce` returns a fresh `nonce_len()`-byte nonce with `ciphertext ‖ tag` that `aead_open` accepts | COSE_Encrypt0 uses it; a FIPS module should generate the nonce internally (§10) |
+| `fips_mode` returns true only if *every* primitive runs in a FIPS module in FIPS mode | The `fips` feature trusts it to admit the provider |
 | Digests must not panic | Called on attacker-controlled input |
 | With `pqc`: ML-DSA is pure mode with an **empty context**; keys are parsed with the crate's `crypto::mldsa` helpers, not the library's own DER code | RFC 9964 fixes the context; one shared parser means every provider accepts the same bytes |
 
@@ -443,6 +448,7 @@ should install the library's build dependencies, then run
 | `tests/test_crypto_pqc.rs` | `pqc` only: RFC 9881 example key on every provider, pinned deterministic RustCrypto signature verified by every provider, ML-DSA-65 and ML-DSA-87 issuer → relay flows across provider pairs with bit-flip tampering, wrong key, ML-DSA↔ES256 and 65↔87 confusion, `AdmissionPolicy` allow-listing, resolver flow, length/encoding/PEM-label policy |
 | `tests/test_crypto_wycheproof.rs` | `pqc` only: Wycheproof ML-DSA-65/87 `verify` and `sign_seed` vectors on every provider (see §9, Assurance) |
 | `tests/test_vectors.rs` | Published vectors reproduce byte for byte (pinned to RustCrypto); default-provider ES256 output verifies under the vector key |
+| `tests/test_fips.rs` | Every build: `FIPS_ENFORCED`/`require_fips_mode` match the build, RNG-backed JTIs, fresh Encrypt0 nonces, HMAC key floor. With `fips`: every way of binding a key to RustCrypto (install, generate, import, HMAC, ML-DSA) is refused |
 
 Run the full matrix locally:
 
@@ -451,7 +457,8 @@ cargo test                       # RustCrypto default
 cargo test --features boringssl  # BoringSSL default, RustCrypto also exercised
 cargo test --features pqc                 # + ML-DSA on RustCrypto
 cargo test --features pqc,boringssl       # + ML-DSA on BoringSSL, cross-provider
-cargo test --all-features
+cargo test --features qp-trie,async,tokio,boringssl,pqc  # everything but fips
+cargo test --features fips,pqc            # FIPS mode; Linux + Go only (§10)
 ```
 
 ---
@@ -626,3 +633,84 @@ implementation should build with `pqc,boringssl`.
   hedged, verifies them. Vectors that exist only as external-μ or with an
   explicit `rnd` are out of reach of a message-level API and are
   skipped.
+
+---
+
+## 10. FIPS mode
+
+`--features fips` builds BoringSSL as its FIPS module in FIPS mode
+(`boring/fips`) and makes cat-token refuse to run cryptography anywhere
+else. It is **defence in depth, not a FIPS 140 validation claim**: the
+module is built from the BoringSSL revision that `boring-sys` 5.6.1
+vendors, which is not a revision on a NIST certificate.
+
+### What the feature enforces
+
+| Rule | Where |
+|---|---|
+| Only providers whose `fips_mode()` is true may run. RustCrypto and custom providers (unless they report FIPS mode) are refused | `install_default`; every `*_with_provider` / `generate_with_provider` constructor for ES256, PS256 and ML-DSA; each HMAC `sign` / `verify` (its constructors cannot fail) |
+| The built-in default must really be in FIPS mode | `default_provider()` panics on first use otherwise, for example when a non-FIPS BoringSSL was linked through `BORING_BSSL_FIPS_PATH` |
+| COSE_Encrypt0 nonces are generated inside the module | `aead_seal_random_nonce` uses BoringSSL's `EVP_aead_aes_*_gcm_randnonce` (FIPS 140-3 IG C.H) in every build, not only with `fips` |
+| HMAC keys are at least 112 bits (`FIPS_MIN_HMAC_KEY_BYTES` = 14) | HMAC `sign` / `verify` |
+| Random values come from the module's DRBG | key generation, Encrypt0, `generate_jti`, `HmacSha256Algorithm::generate_key` |
+
+Call `cat_token::crypto::require_fips_mode()` on the startup path. It
+returns an error, rather than panicking later, if the binary was built
+without `fips` or BoringSSL is not in FIPS mode. `crypto::FIPS_ENFORCED`
+tells code at compile time whether the policy is on.
+
+ML-DSA (`pqc`) is allowed. BoringSSL builds ML-DSA inside the FIPS
+module, and FIPS 204 is an approved standard. Whether a given BoringSSL
+certificate covers it depends on the revision.
+
+### What still runs outside the module
+
+Only work on public values, the same as under `boringssl` (§5): `p256`
+and `rsa` parse public keys for the public API types and as a
+cross-check, and the crate enforces the RSA modulus bounds. CBOR, COSE
+structure building and claim evaluation are not cryptography. The
+`rsa`, `p256`, `sha2`, `hmac` and `aes-gcm` crates stay linked because
+RustCrypto is always compiled. The policy keeps them from being used for
+any cryptographic operation.
+
+### Building
+
+The FIPS build runs BoringSSL's `delocate` tool, which handles ELF
+assembly only, so it **does not build on macOS**. It needs:
+
+- Linux (x86-64 or arm64)
+- clang and clang++ (`boring-sys` forces them and ignores `CC`/`CXX`),
+  `libclang`, cmake
+- Go at least the version in the vendored BoringSSL `go.mod`
+  (1.27 for `boring-sys` 5.6.1)
+
+From macOS, use a container:
+
+```dockerfile
+FROM rust:1-trixie
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      clang libclang-dev cmake && rm -rf /var/lib/apt/lists/*
+RUN curl -fsSL https://go.dev/dl/go1.27.0.linux-arm64.tar.gz | tar -C /usr/local -xz
+ENV PATH=/usr/local/go/bin:$PATH
+```
+
+```sh
+docker build -t cat-token-fips .
+docker run --rm -v "$PWD":/src:ro -v cat-fips-target:/target \
+  -e CARGO_TARGET_DIR=/target -w /src cat-token-fips \
+  cargo test --features fips,pqc
+```
+
+The CI `fips` job runs clippy and the full suite this way on
+`ubuntu-latest`. `--all-features` includes `fips`, so on macOS name the
+other features explicitly (see the README).
+
+### Moving to a validated module
+
+A FIPS 140-3 claim needs the exact BoringSSL revision and toolchain named
+in a certificate's security policy. `boring-sys` can build that source
+(`BORING_BSSL_FIPS_SOURCE_PATH`) or link a pre-built copy
+(`BORING_BSSL_FIPS_PATH`, plus `BORING_BSSL_FIPS_INCLUDE_PATH`).
+Certified revisions are usually older than the API `boring` 5 expects,
+so check that the bindings compile against them first. The claim belongs
+to whoever builds and ships the binary, not to this crate.

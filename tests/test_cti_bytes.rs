@@ -44,7 +44,7 @@ fn test_cti_uuid_bytes() {
     let alg = HmacSha256Algorithm::generate_key().unwrap();
     let algorithm = HmacSha256Algorithm::from_secret_key(&alg);
 
-    let uuid_bytes = uuid::Uuid::new_v4().as_bytes().to_vec();
+    let uuid_bytes = hex::decode("6f1c2a3b4d5e4f60a1b2c3d4e5f60718").unwrap();
     let token = CatToken::new()
         .with_issuer("test")
         .with_cwt_id(uuid_bytes.clone());

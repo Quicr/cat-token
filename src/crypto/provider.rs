@@ -39,6 +39,17 @@
 //! under live keys. Individual keys can still be bound to a specific
 //! provider through the `*_with_provider` constructors on the algorithm
 //! types.
+//!
+//! # FIPS mode
+//!
+//! With the `fips` feature, BoringSSL is built as its FIPS module in FIPS
+//! mode, and only providers whose [`CryptoProvider::fips_mode`] returns true
+//! may run anything: [`install_default`] and every `*_with_provider`
+//! constructor refuse any other provider (RustCrypto included), and
+//! resolving the built-in default panics if BoringSSL is not actually in
+//! FIPS mode. Call [`require_fips_mode`] at startup to check this without
+//! panicking. This is defence in depth, not a FIPS 140 validation claim; see
+//! `docs/CRYPTO-PROVIDERS.md`.
 
 use crate::CatError;
 use std::sync::OnceLock;
@@ -156,6 +167,15 @@ pub trait CryptoProvider: Send + Sync + 'static {
     /// Short stable identifier, e.g. `"rustcrypto"` or `"boringssl"`.
     fn name(&self) -> &'static str;
 
+    /// True only when every primitive this provider executes runs inside a
+    /// FIPS 140 cryptographic module operating in its FIPS mode.
+    ///
+    /// With the crate's `fips` feature, providers returning false are
+    /// refused. The default is false.
+    fn fips_mode(&self) -> bool {
+        false
+    }
+
     /// SHA-256 of `data`.
     fn sha256(&self, data: &[u8]) -> [u8; 32];
 
@@ -208,6 +228,25 @@ pub trait CryptoProvider: Send + Sync + 'static {
         aad: &[u8],
         plaintext: &[u8],
     ) -> Result<Vec<u8>, CatError>;
+
+    /// Encrypt `plaintext` under a fresh random nonce, returning
+    /// `(nonce, ciphertext || tag)`.
+    ///
+    /// The default draws the nonce from [`Self::fill_random`] and calls
+    /// [`Self::aead_seal`]. A FIPS provider should override it so the nonce
+    /// is generated inside the module (FIPS 140-3 IG C.H); BoringSSL does.
+    fn aead_seal_random_nonce(
+        &self,
+        alg: AeadAlgorithm,
+        key: &[u8],
+        aad: &[u8],
+        plaintext: &[u8],
+    ) -> Result<(Vec<u8>, Vec<u8>), CatError> {
+        let mut nonce = vec![0u8; alg.nonce_len()];
+        self.fill_random(&mut nonce)?;
+        let ciphertext = self.aead_seal(alg, key, &nonce, aad, plaintext)?;
+        Ok((nonce, ciphertext))
+    }
 
     /// Authenticate and decrypt `ciphertext || tag`.
     ///
@@ -263,7 +302,10 @@ static DEFAULT_PROVIDER: OnceLock<&'static dyn CryptoProvider> = OnceLock::new()
 /// Must be called before any cryptographic operation runs. Fails if a
 /// default has already been installed or already been resolved by first
 /// use, so the backend can never change underneath existing keys.
+///
+/// With the `fips` feature, also fails unless `provider` is in FIPS mode.
 pub fn install_default(provider: &'static dyn CryptoProvider) -> Result<(), CatError> {
+    check_policy(provider)?;
     DEFAULT_PROVIDER.set(provider).map_err(|_| {
         CatError::KeyOperationFailed(format!(
             "crypto provider already fixed to '{}'; install_default must run before first use",
@@ -274,9 +316,24 @@ pub fn install_default(provider: &'static dyn CryptoProvider) -> Result<(), CatE
 
 /// The process-wide default provider. See the module docs for resolution
 /// order.
+///
+/// # Panics
+///
+/// With the `fips` feature, panics on first use if the built-in BoringSSL
+/// provider is not in FIPS mode (for example, the build was pointed at a
+/// non-FIPS BoringSSL library). Call [`require_fips_mode`] at startup to
+/// surface that as an error instead.
 #[inline]
 pub fn default_provider() -> &'static dyn CryptoProvider {
-    *DEFAULT_PROVIDER.get_or_init(builtin_provider)
+    *DEFAULT_PROVIDER.get_or_init(|| {
+        let provider = builtin_provider();
+        #[cfg(feature = "fips")]
+        assert!(
+            provider.fips_mode(),
+            "cat-token built with `fips`, but BoringSSL is not in FIPS mode"
+        );
+        provider
+    })
 }
 
 /// The provider used when none has been installed: BoringSSL when the
@@ -290,4 +347,41 @@ pub fn builtin_provider() -> &'static dyn CryptoProvider {
     {
         &super::rustcrypto::RustCryptoProvider
     }
+}
+
+/// Whether this build enforces FIPS mode (the `fips` feature).
+pub const FIPS_ENFORCED: bool = cfg!(feature = "fips");
+
+/// Check that cryptography runs in FIPS mode: the `fips` feature is on and
+/// the built-in BoringSSL provider reports FIPS mode.
+///
+/// Meant for a relay's startup path, so a misbuilt binary fails before
+/// serving. Returns an error in builds without the `fips` feature.
+pub fn require_fips_mode() -> Result<(), CatError> {
+    if !FIPS_ENFORCED {
+        return Err(CatError::KeyOperationFailed(
+            "cat-token was built without the `fips` feature".to_string(),
+        ));
+    }
+    let provider = builtin_provider();
+    if !provider.fips_mode() {
+        return Err(CatError::KeyOperationFailed(format!(
+            "provider '{}' is not in FIPS mode",
+            provider.name()
+        )));
+    }
+    Ok(())
+}
+
+/// Refuse `provider` when the build enforces FIPS mode and it is not in it.
+/// A no-op without the `fips` feature.
+#[inline]
+pub(crate) fn check_policy(provider: &dyn CryptoProvider) -> Result<(), CatError> {
+    if FIPS_ENFORCED && !provider.fips_mode() {
+        return Err(CatError::KeyOperationFailed(format!(
+            "provider '{}' is not in FIPS mode; the `fips` feature allows only FIPS-mode providers",
+            provider.name()
+        )));
+    }
+    Ok(())
 }

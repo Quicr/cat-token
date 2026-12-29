@@ -17,6 +17,8 @@ fn providers() -> Vec<&'static dyn CryptoProvider> {
     let mut v: Vec<&'static dyn CryptoProvider> = vec![&RUST_CRYPTO];
     #[cfg(feature = "boringssl")]
     v.push(&crypto::BORINGSSL);
+    // A `fips` build refuses keys bound to non-FIPS providers.
+    v.retain(|p| !cat_token::crypto::FIPS_ENFORCED || p.fips_mode());
     v
 }
 
@@ -62,7 +64,9 @@ fn builtin_default_matches_feature_selection() {
 fn install_default_after_first_use_is_refused() {
     // Resolve the default first so this test is independent of ordering.
     let current = crypto::default_provider().name();
-    let err = crypto::install_default(&RUST_CRYPTO).unwrap_err();
+    // The built-in provider passes the `fips` policy check, so the refusal
+    // here is the freeze, not the policy.
+    let err = crypto::install_default(crypto::builtin_provider()).unwrap_err();
     assert!(
         err.to_string().contains(current),
         "error should name the fixed provider: {err}"

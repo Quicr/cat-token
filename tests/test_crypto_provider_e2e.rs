@@ -26,6 +26,8 @@ fn providers() -> Vec<&'static dyn CryptoProvider> {
     let mut v: Vec<&'static dyn CryptoProvider> = vec![&RUST_CRYPTO];
     #[cfg(feature = "boringssl")]
     v.push(&crypto::BORINGSSL);
+    // A `fips` build refuses keys bound to non-FIPS providers.
+    v.retain(|p| !cat_token::crypto::FIPS_ENFORCED || p.fips_mode());
     v
 }
 

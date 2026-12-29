@@ -68,9 +68,25 @@ fn aead_alg(alg: AeadAlgorithm) -> AeadAlg {
     }
 }
 
+/// The GCM variant whose nonce BoringSSL draws from its own DRBG and appends
+/// after the tag (FIPS 140-3 IG C.H, scenario 2).
+fn aead_alg_randnonce(alg: AeadAlgorithm) -> AeadAlg {
+    // SAFETY: both functions return pointers to static `EVP_AEAD` tables.
+    unsafe {
+        AeadAlg::from_ptr(match alg {
+            AeadAlgorithm::Aes128Gcm => boring_sys::EVP_aead_aes_128_gcm_randnonce(),
+            AeadAlgorithm::Aes256Gcm => boring_sys::EVP_aead_aes_256_gcm_randnonce(),
+        })
+    }
+}
+
 impl CryptoProvider for BoringSslProvider {
     fn name(&self) -> &'static str {
         "boringssl"
+    }
+
+    fn fips_mode(&self) -> bool {
+        boring::fips::enabled()
     }
 
     #[inline]
@@ -205,6 +221,36 @@ impl CryptoProvider for BoringSslProvider {
             return Err(key_err("AEAD seal produced unexpected tag length"));
         }
         Ok(out)
+    }
+
+    fn aead_seal_random_nonce(
+        &self,
+        alg: AeadAlgorithm,
+        key: &[u8],
+        aad: &[u8],
+        plaintext: &[u8],
+    ) -> Result<(Vec<u8>, Vec<u8>), CatError> {
+        if key.len() != alg.key_len() {
+            return Err(key_err("invalid AEAD key"));
+        }
+        let mut ctx = AeadCtx::new_default_tag(&aead_alg_randnonce(alg), key)
+            .map_err(|_| key_err("invalid AEAD key"))?;
+        // Output is `ciphertext || tag || nonce`; the trailer is sized
+        // exactly, so anything else from BoringSSL is an error.
+        let (tag_len, nonce_len) = (alg.tag_len(), alg.nonce_len());
+        let mut out = Vec::with_capacity(plaintext.len() + tag_len + nonce_len);
+        out.extend_from_slice(plaintext);
+        out.resize(plaintext.len() + tag_len + nonce_len, 0);
+        let (body, trailer) = out.split_at_mut(plaintext.len());
+        let written = ctx
+            .seal_in_place_mut(&[], body, trailer, aad)
+            .map_err(|_| key_err("AEAD seal failed"))?
+            .len();
+        if written != tag_len + nonce_len {
+            return Err(key_err("AEAD seal produced unexpected trailer length"));
+        }
+        let nonce = out.split_off(plaintext.len() + tag_len);
+        Ok((nonce, out))
     }
 
     fn aead_open(

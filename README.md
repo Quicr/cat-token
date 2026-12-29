@@ -63,34 +63,41 @@ cargo build --release --features boringssl
 | `async` | No | Async JTI store / replay guard / validator surface |
 | `tokio` | No | `authorize_offloaded` via `tokio::task::spawn_blocking` |
 | `boringssl` | No | BoringSSL ([cloudflare/boring](https://github.com/cloudflare/boring)) as the default crypto provider |
+| `fips` | No | BoringSSL built and enforced in FIPS mode: non-FIPS providers are refused. Defence in depth, not a FIPS 140 validation claim. Linux only; needs Go. See [docs/CRYPTO-PROVIDERS.md](docs/CRYPTO-PROVIDERS.md#10-fips-mode) |
 | `pqc` | No | ML-DSA-65 / ML-DSA-87 (FIPS 204, COSE algs -49 / -50) post-quantum token signatures via `MlDsa65Algorithm` / `MlDsa87Algorithm`, on RustCrypto and BoringSSL. See [docs/PQC.md](docs/PQC.md) |
 
 For generic CAT tokens without MOQT, disable the `moqt` feature. See [`examples/generic_cat.rs`](examples/generic_cat.rs) for usage.
 
 ## Test
 
+`--all-features` includes `fips`, which builds only on Linux with Go
+installed. Elsewhere, name the other features:
+
 ```bash
-# All tests
-cargo test --all-features
+# All tests (every feature but fips)
+cargo test --features qp-trie,async,tokio,boringssl,pqc
+
+# FIPS mode (Linux, Go, clang, cmake)
+cargo test --features fips,pqc
 
 # Single test by name
-cargo test test_dpop_validation --all-features
+cargo test test_dpop_validation --features qp-trie,async,tokio,boringssl,pqc
 
 # Single test file
-cargo test --test test_composite_claims --all-features
+cargo test --test test_composite_claims --features qp-trie,async,tokio,boringssl,pqc
 ```
 
 ## Benchmark
 
 ```bash
 # All benchmarks
-cargo bench --all-features
+cargo bench --features qp-trie,async,tokio,boringssl,pqc
 
 # Individual benchmarks
-cargo bench --bench crypto_bench --all-features
-cargo bench --bench token_bench --all-features
-cargo bench --bench cbor_bench --all-features
-cargo bench --bench trie_bench --all-features
+cargo bench --bench crypto_bench --features qp-trie,async,tokio,boringssl,pqc
+cargo bench --bench token_bench --features qp-trie,async,tokio,boringssl,pqc
+cargo bench --bench cbor_bench --features qp-trie,async,tokio,boringssl,pqc
+cargo bench --bench trie_bench --features qp-trie,async,tokio,boringssl,pqc
 ```
 
 ## Examples

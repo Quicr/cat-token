@@ -32,8 +32,9 @@ pub mod rustcrypto;
 #[cfg(feature = "boringssl")]
 pub use boringssl::{BORINGSSL, BoringSslProvider};
 pub use provider::{
-    AeadAlgorithm, CryptoProvider, SignatureAlgorithm, SigningKeyHandle, VerifyingKeyHandle,
-    builtin_provider, default_provider, install_default, is_single_der_sequence,
+    AeadAlgorithm, CryptoProvider, FIPS_ENFORCED, SignatureAlgorithm, SigningKeyHandle,
+    VerifyingKeyHandle, builtin_provider, default_provider, install_default,
+    is_single_der_sequence, require_fips_mode,
 };
 pub use rustcrypto::{RUST_CRYPTO, RustCryptoProvider};
 
@@ -78,6 +79,10 @@ pub const MIN_RSA_KEY_SIZE: usize = 256;
 /// Maximum RSA key size in bytes (4096 bits = 512 bytes). Bounds the cost
 /// an attacker-supplied key (e.g. a DPoP JWK) can impose on a verify.
 pub const MAX_RSA_KEY_SIZE: usize = 512;
+
+/// Minimum HMAC key length (112 bits, SP 800-131A) enforced by the `fips`
+/// feature. Builds without `fips` accept any length.
+pub const FIPS_MIN_HMAC_KEY_BYTES: usize = 14;
 
 const HMAC_SHA256_TAG_BYTES: usize = 32;
 const ES256_SIGNATURE_BYTES: usize = 64;
@@ -153,12 +158,31 @@ impl HmacSha256Algorithm {
     }
 }
 
+impl HmacSha256Algorithm {
+    /// The constructors cannot fail, so FIPS policy is checked per call.
+    #[inline]
+    fn check_policy(&self) -> Result<(), CatError> {
+        if FIPS_ENFORCED {
+            provider::check_policy(self.provider)?;
+            if self.key.len() < FIPS_MIN_HMAC_KEY_BYTES {
+                return Err(CatError::KeyOperationFailed(format!(
+                    "HMAC key of {} bytes is below the FIPS minimum of {FIPS_MIN_HMAC_KEY_BYTES}",
+                    self.key.len()
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
 impl CryptographicAlgorithm for HmacSha256Algorithm {
     fn sign(&self, data: &[u8]) -> Result<Vec<u8>, CatError> {
+        self.check_policy()?;
         Ok(self.provider.hmac_sha256(&self.key, data)?.to_vec())
     }
 
     fn verify(&self, data: &[u8], signature: &[u8]) -> Result<(), CatError> {
+        self.check_policy()?;
         if signature.len() != HMAC_SHA256_TAG_BYTES {
             return Err(CatError::SignatureVerificationFailed);
         }
@@ -237,6 +261,7 @@ impl Es256Algorithm {
 
     /// Generate a fresh random P-256 key pair inside `provider`.
     pub fn generate_with_provider(provider: &'static dyn CryptoProvider) -> Result<Self, CatError> {
+        provider::check_policy(provider)?;
         Self::from_signer(
             provider,
             provider.generate_signing_key(SignatureAlgorithm::Es256)?,
@@ -301,6 +326,7 @@ impl Es256Algorithm {
         verifying_key: VerifyingKey,
         provider: &'static dyn CryptoProvider,
     ) -> Result<Self, CatError> {
+        provider::check_policy(provider)?;
         let verifier = provider.verifying_key_from_spki_der(SignatureAlgorithm::Es256, der)?;
         require_algorithm(verifier.algorithm(), SignatureAlgorithm::Es256)?;
         Ok(Self {
@@ -332,6 +358,7 @@ impl Es256Algorithm {
         der: &[u8],
         provider: &'static dyn CryptoProvider,
     ) -> Result<Self, CatError> {
+        provider::check_policy(provider)?;
         Self::from_signer(
             provider,
             provider.signing_key_from_pkcs8_der(SignatureAlgorithm::Es256, der)?,
@@ -411,6 +438,7 @@ impl Ps256Algorithm {
 
     /// Generate a fresh random 2048-bit RSA key pair inside `provider`.
     pub fn generate_with_provider(provider: &'static dyn CryptoProvider) -> Result<Self, CatError> {
+        provider::check_policy(provider)?;
         Self::from_signer(
             provider,
             provider.generate_signing_key(SignatureAlgorithm::Ps256)?,
@@ -445,6 +473,7 @@ impl Ps256Algorithm {
         provider: &'static dyn CryptoProvider,
     ) -> Result<Self, CatError> {
         // Policy first: never hand an out-of-bounds modulus to a backend.
+        provider::check_policy(provider)?;
         let public_key = RsaPublicKey::from_public_key_der(der)
             .map_err(|e| CatError::KeyOperationFailed(format!("invalid RSA public key: {e}")))?;
         check_rsa_size(&public_key)?;
@@ -473,6 +502,7 @@ impl Ps256Algorithm {
         der: &[u8],
         provider: &'static dyn CryptoProvider,
     ) -> Result<Self, CatError> {
+        provider::check_policy(provider)?;
         Self::from_signer(
             provider,
             provider.signing_key_from_pkcs8_der(SignatureAlgorithm::Ps256, der)?,

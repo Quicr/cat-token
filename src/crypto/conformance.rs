@@ -258,6 +258,34 @@ fn check_aead(c: &Ctx) -> Check {
             "empty seal is tag only",
         )?;
         c.ok(p.aead_open(alg, &key, &iv, &[], &empty), "aead-empty")?;
+
+        // Provider-generated nonces: right length, fresh per call, and the
+        // output opens under the returned nonce through `aead_open`.
+        let (n1, ct1) = c.ok(
+            p.aead_seal_random_nonce(alg, &key, &aad, &pt),
+            "aead-random-nonce",
+        )?;
+        let (n2, ct2) = c.ok(
+            p.aead_seal_random_nonce(alg, &key, &aad, &pt),
+            "aead-random-nonce",
+        )?;
+        c.ensure(
+            n1.len() == alg.nonce_len() && ct1.len() == pt.len() + alg.tag_len(),
+            "aead-random-nonce",
+            format!("{alg:?} nonce/ciphertext lengths"),
+        )?;
+        c.ensure(
+            n1 != n2 && ct1 != ct2,
+            "aead-random-nonce",
+            "nonce repeated across calls",
+        )?;
+        let opened = c.ok(p.aead_open(alg, &key, &n1, &aad, &ct1), "aead-random-nonce")?;
+        c.ensure(opened == pt, "aead-random-nonce", format!("{alg:?} open"))?;
+        c.rejects(p.aead_open(alg, &key, &n2, &aad, &ct1), "aead-random-nonce")?;
+        c.rejects(
+            p.aead_seal_random_nonce(alg, &key[1..], &aad, &pt),
+            "aead-key-len",
+        )?;
     }
     Ok(())
 }
@@ -595,6 +623,21 @@ pub fn check_interop(
         )?;
         let opened = c.ok(
             verifier.aead_open(AeadAlgorithm::Aes256Gcm, &key, &iv, b"aad", &sealed),
+            "interop-aead",
+        )?;
+        c.ensure(opened == b"payload", "interop-aead", "plaintext mismatch")?;
+        let (nonce, sealed) = c.ok(
+            signer.aead_seal_random_nonce(AeadAlgorithm::Aes128Gcm, &key[..16], b"aad", b"payload"),
+            "interop-aead",
+        )?;
+        let opened = c.ok(
+            verifier.aead_open(
+                AeadAlgorithm::Aes128Gcm,
+                &key[..16],
+                &nonce,
+                b"aad",
+                &sealed,
+            ),
             "interop-aead",
         )?;
         c.ensure(opened == b"payload", "interop-aead", "plaintext mismatch")?;

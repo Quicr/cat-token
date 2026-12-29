@@ -41,7 +41,6 @@ zeroize = { version = "1.7", features = ["derive"] }
 lru = "0.18"
 parking_lot = "0.12"
 chrono = { version = "0.4", features = ["serde"] }
-uuid = { version = "1.0", features = ["v4", "serde"] }
 geohash = "0.13"
 aes-gcm = "0.10"
 x509-cert = { version = "0.2", features = ["std"] }
@@ -192,8 +191,15 @@ boringssl = ["dep:boring", "dep:boring-sys"]
 # of the CTA-5007-B / CAT-4-MOQT algorithm set. See
 # docs/CRYPTO-PROVIDERS.md.
 pqc = ["dep:ml-dsa", "boring?/mldsa"]
+# Build BoringSSL as its FIPS module in FIPS mode and enforce it: only
+# FIPS-mode providers may run (RustCrypto and custom providers are
+# refused), Encrypt0 nonces are generated inside the module, and HMAC keys
+# must be at least 112 bits. Defence in depth, not a FIPS 140 validation
+# claim. Needs Linux, clang, Go and cmake; see docs/CRYPTO-PROVIDERS.md.
+fips = ["boringssl", "boring/fips", "boring-sys/fips"]
 
-# docs.rs renders with every feature enabled so the async / tokio / moqt
-# surface is visible in the published documentation.
+# docs.rs renders with every feature but `fips` (whose BoringSSL build
+# needs Go) so the async / tokio / moqt / provider surface is visible in
+# the published documentation.
 [package.metadata.docs.rs]
-all-features = true
+features = ["builtin-trie", "moqt", "qp-trie", "async", "tokio", "boringssl", "pqc"]

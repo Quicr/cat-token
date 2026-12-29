@@ -228,13 +228,17 @@ fn generate_moqt_token(args: &[String]) -> Result<(), Box<dyn std::error::Error>
 fn create_sample_token() -> CatToken {
     let now = Utc::now();
     let exp = now + Duration::hours(1);
+    let mut cti = vec![0u8; 16];
+    cat_token::crypto::default_provider()
+        .fill_random(&mut cti)
+        .expect("CSPRNG failure");
 
     CatToken::new()
         .with_issuer("https://example.com")
         .with_audience(vec!["https://api.example.com".to_string()])
         .with_expiration(exp)
         .with_not_before(now)
-        .with_cwt_id(uuid::Uuid::new_v4().as_bytes().to_vec())
+        .with_cwt_id(cti)
         .with_version(1)
         .with_replay_protection(cat_token::ReplayProtection::Prohibited)
         .with_geo_coordinate(37.7749, -122.4194, 100)
