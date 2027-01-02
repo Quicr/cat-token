@@ -237,7 +237,7 @@ fn test_from_private_key_pem_roundtrip() {
     // would hand it to a token issuer.
     let source = SigningKey::random(&mut OsRng);
     let pem = source.to_pkcs8_pem(p256::pkcs8::LineEnding::LF).unwrap();
-    let verifier = Es256Algorithm::new_verifier(*source.verifying_key());
+    let verifier = Es256Algorithm::new_verifier(*source.verifying_key()).unwrap();
 
     // Loading the private key yields a full signer whose tokens verify
     // against the matching public key.
@@ -269,7 +269,7 @@ fn test_from_private_key_der_roundtrip() {
 
     let source = SigningKey::random(&mut OsRng);
     let der = source.to_pkcs8_der().unwrap();
-    let verifier = Es256Algorithm::new_verifier(*source.verifying_key());
+    let verifier = Es256Algorithm::new_verifier(*source.verifying_key()).unwrap();
 
     let loaded = Es256Algorithm::from_private_key_der(der.as_bytes()).unwrap();
 
@@ -298,7 +298,7 @@ fn test_verifying_key_reexport() {
     let key_pair = Es256Algorithm::new_with_key_pair().unwrap();
     // This proves Es256VerifyingKey is usable from the public API
     let vk: &Es256VerifyingKey = key_pair.verifying_key();
-    let verifier = Es256Algorithm::new_verifier(*vk);
+    let verifier = Es256Algorithm::new_verifier(*vk).unwrap();
 
     let token = CatToken::new()
         .with_issuer("reexport-test")

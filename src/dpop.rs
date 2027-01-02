@@ -2587,7 +2587,7 @@ impl DpopValidator {
         match proof.header.alg {
             crate::crypto::ALG_ES256 => {
                 let verifying_key = proof.header.jwk.to_verifying_key()?;
-                let alg = Es256Algorithm::new_verifier(verifying_key);
+                let alg = Es256Algorithm::new_verifier(verifying_key)?;
                 alg.verify(&signing_input, &proof.signature)?;
             }
             crate::crypto::ALG_PS256 => {
@@ -2717,8 +2717,32 @@ pub fn construct_moqt_uri(
 // --- Free helpers --------------------------------------------------------
 
 /// Generate a fresh random JTI (a v4 UUID string) for a new proof.
+///
+/// The randomness comes from the default [`CryptoProvider`]'s RNG, so a
+/// `fips` build draws it from BoringSSL's DRBG.
+///
+/// # Panics
+///
+/// Panics if the RNG fails, which a FIPS-mode BoringSSL treats as fatal
+/// anyway.
+///
+/// [`CryptoProvider`]: crate::crypto::CryptoProvider
 pub fn generate_jti() -> String {
-    uuid::Uuid::new_v4().to_string()
+    let mut b = [0u8; 16];
+    crate::crypto::default_provider()
+        .fill_random(&mut b)
+        .expect("CSPRNG failure while generating a JTI");
+    b[6] = (b[6] & 0x0f) | 0x40; // version 4
+    b[8] = (b[8] & 0x3f) | 0x80; // RFC 9562 variant
+    let h = hex::encode(b);
+    format!(
+        "{}-{}-{}-{}-{}",
+        &h[..8],
+        &h[8..12],
+        &h[12..16],
+        &h[16..20],
+        &h[20..]
+    )
 }
 
 /// Compute access-token-hash (`ath`) bytes.

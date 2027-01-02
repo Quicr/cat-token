@@ -14,7 +14,6 @@ use p256::ecdsa::VerifyingKey;
 use rsa::RsaPublicKey;
 use rsa::traits::PublicKeyParts;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 /// A JSON Web Key (RFC 7517) holding an EC P-256 or RSA public key.
 ///
@@ -89,9 +88,9 @@ impl Jwk {
     /// Computes the RFC 7638 JWK thumbprint (SHA-256 over the canonical JSON).
     pub fn thumbprint(&self) -> Result<Vec<u8>, CatError> {
         let canonical = self.canonical_json()?;
-        let mut hasher = Sha256::new();
-        hasher.update(canonical.as_bytes());
-        Ok(hasher.finalize().to_vec())
+        Ok(crate::crypto::default_provider()
+            .sha256(canonical.as_bytes())
+            .to_vec())
     }
 
     /// Returns the RFC 7638 thumbprint as a base64url (no-pad) string.

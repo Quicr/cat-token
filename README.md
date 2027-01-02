@@ -26,6 +26,8 @@ cargo add cat-token
 - MOQT-specific claims: namespace/track authorization with binary matching
 - DPoP (Demonstrating Proof-of-Possession) — CWT profile (draft-nandakumar-moq-generic-dpop-proof-00) and RFC 9449 JWT compact form
 - Cryptographic algorithms: HMAC-SHA256, ES256, PS256
+- Pluggable crypto backend: RustCrypto (default) or BoringSSL (`boringssl` feature); new libraries plug in via the `CryptoProvider` trait (see [docs/CRYPTO-PROVIDERS.md](docs/CRYPTO-PROVIDERS.md))
+- Opt-in post-quantum signatures: ML-DSA-65 and ML-DSA-87 (RFC 9964; ML-DSA-87 for CNSA 2.0) with the `pqc` feature; IETF/NSA guidance and scope in [docs/PQC.md](docs/PQC.md)
 - COSE_Encrypt0 encryption (AES-128-GCM, AES-256-GCM)
 - URI and header matching with exact, prefix, suffix, contains, regex (POSIX ERE), SHA-256, and SHA-512/256 match types
 - Geographic claims: coordinates (catgeocoord), geohash, altitude, ISO 3166 region codes
@@ -46,6 +48,9 @@ cargo build --release
 
 # Build without MOQT (generic CAT only)
 cargo build --release --no-default-features --features builtin-trie
+
+# Run all crypto on BoringSSL (needs cmake, a C/C++ compiler, and libclang)
+cargo build --release --features boringssl
 ```
 
 ## Feature Flags
@@ -55,33 +60,44 @@ cargo build --release --no-default-features --features builtin-trie
 | `moqt` | Yes | MOQT-specific claims, scopes, and DPoP validation |
 | `builtin-trie` | Yes | Built-in trie for URI pattern matching |
 | `qp-trie` | No | Use qp-trie crate instead of built-in trie |
+| `async` | No | Async JTI store / replay guard / validator surface |
+| `tokio` | No | `authorize_offloaded` via `tokio::task::spawn_blocking` |
+| `boringssl` | No | BoringSSL ([cloudflare/boring](https://github.com/cloudflare/boring)) as the default crypto provider |
+| `fips` | No | BoringSSL built and enforced in FIPS mode: non-FIPS providers are refused. Defence in depth, not a FIPS 140 validation claim. Linux only; needs Go. See [docs/CRYPTO-PROVIDERS.md](docs/CRYPTO-PROVIDERS.md#10-fips-mode) |
+| `pqc` | No | ML-DSA-65 / ML-DSA-87 (FIPS 204, COSE algs -49 / -50) post-quantum token signatures via `MlDsa65Algorithm` / `MlDsa87Algorithm`, on RustCrypto and BoringSSL. See [docs/PQC.md](docs/PQC.md) |
 
 For generic CAT tokens without MOQT, disable the `moqt` feature. See [`examples/generic_cat.rs`](examples/generic_cat.rs) for usage.
 
 ## Test
 
+`--all-features` includes `fips`, which builds only on Linux with Go
+installed. Elsewhere, name the other features:
+
 ```bash
-# All tests
-cargo test --all-features
+# All tests (every feature but fips)
+cargo test --features qp-trie,async,tokio,boringssl,pqc
+
+# FIPS mode (Linux, Go, clang, cmake)
+cargo test --features fips,pqc
 
 # Single test by name
-cargo test test_dpop_validation --all-features
+cargo test test_dpop_validation --features qp-trie,async,tokio,boringssl,pqc
 
 # Single test file
-cargo test --test test_composite_claims --all-features
+cargo test --test test_composite_claims --features qp-trie,async,tokio,boringssl,pqc
 ```
 
 ## Benchmark
 
 ```bash
 # All benchmarks
-cargo bench --all-features
+cargo bench --features qp-trie,async,tokio,boringssl,pqc
 
 # Individual benchmarks
-cargo bench --bench crypto_bench --all-features
-cargo bench --bench token_bench --all-features
-cargo bench --bench cbor_bench --all-features
-cargo bench --bench trie_bench --all-features
+cargo bench --bench crypto_bench --features qp-trie,async,tokio,boringssl,pqc
+cargo bench --bench token_bench --features qp-trie,async,tokio,boringssl,pqc
+cargo bench --bench cbor_bench --features qp-trie,async,tokio,boringssl,pqc
+cargo bench --bench trie_bench --features qp-trie,async,tokio,boringssl,pqc
 ```
 
 ## Examples

@@ -25,6 +25,24 @@
 //! feature-less build when integrating cat-token into a non-MoQT
 //! authorization system; use `--features moqt` (or the default) when
 //! terminating CAT-4-MOQT at a relay.
+//!
+//! ## Crypto backend
+//!
+//! Every primitive runs on a pluggable [`crypto::CryptoProvider`]:
+//! RustCrypto by default, BoringSSL with the `boringssl` feature. See
+//! [`crypto::provider`] and `docs/CRYPTO-PROVIDERS.md` for selection,
+//! guarantees, and how to add another library. The `fips` feature builds
+//! BoringSSL in FIPS mode and refuses every other provider (defence in
+//! depth, not a validation claim); call [`crypto::require_fips_mode`] at
+//! startup.
+//!
+//! ## Post-quantum signatures
+//!
+//! The `pqc` feature adds ML-DSA-65 and ML-DSA-87 (FIPS 204, COSE algs -49
+//! and -50 per RFC 9964) token signatures through `crypto::MlDsa65Algorithm`
+//! and `crypto::MlDsa87Algorithm`, on both providers.
+//! It is opt-in and outside the CTA-5007-B algorithm set; see
+//! `docs/PQC.md` for the IETF/NSA guidance and what is in scope.
 
 #[cfg(feature = "async")]
 pub mod r#async;

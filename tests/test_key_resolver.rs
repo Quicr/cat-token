@@ -41,7 +41,10 @@ fn test_single_resolver_accepts_matching_alg() {
     let token = build_token_with(ISS);
     let encoded = encode_token(&token, &key).unwrap();
 
-    let resolver = SingleKeyResolver::new(Es256Algorithm::new_verifier(*key.verifying_key()), ISS);
+    let resolver = SingleKeyResolver::new(
+        Es256Algorithm::new_verifier(*key.verifying_key()).unwrap(),
+        ISS,
+    );
     let verified = Decoder::with_resolver(&resolver).decode(&encoded).unwrap();
     assert_eq!(
         verified.into_unvalidated_token().core.iss,
@@ -76,7 +79,10 @@ fn test_single_resolver_require_issuer_matches() {
     let token = build_token_with(ISS);
     let encoded = encode_token(&token, &key).unwrap();
 
-    let resolver = SingleKeyResolver::new(Es256Algorithm::new_verifier(*key.verifying_key()), ISS);
+    let resolver = SingleKeyResolver::new(
+        Es256Algorithm::new_verifier(*key.verifying_key()).unwrap(),
+        ISS,
+    );
     assert!(Decoder::with_resolver(&resolver).decode(&encoded).is_ok());
 }
 
@@ -87,7 +93,10 @@ fn test_single_resolver_require_issuer_mismatch_rejected() {
     let token = build_token_with("https://other.example");
     let encoded = encode_token(&token, &key).unwrap();
 
-    let resolver = SingleKeyResolver::new(Es256Algorithm::new_verifier(*key.verifying_key()), ISS);
+    let resolver = SingleKeyResolver::new(
+        Es256Algorithm::new_verifier(*key.verifying_key()).unwrap(),
+        ISS,
+    );
     let err = Decoder::with_resolver(&resolver)
         .decode(&encoded)
         .unwrap_err();
@@ -104,7 +113,10 @@ fn test_single_resolver_require_issuer_missing_rejected() {
     let token = CatToken::new().with_expiration(Utc::now() + Duration::hours(1));
     let encoded = encode_token(&token, &key).unwrap();
 
-    let resolver = SingleKeyResolver::new(Es256Algorithm::new_verifier(*key.verifying_key()), ISS);
+    let resolver = SingleKeyResolver::new(
+        Es256Algorithm::new_verifier(*key.verifying_key()).unwrap(),
+        ISS,
+    );
     let err = Decoder::with_resolver(&resolver)
         .decode(&encoded)
         .unwrap_err();
@@ -119,8 +131,11 @@ fn test_single_resolver_require_kid_missing_rejected() {
     let token = build_token_with(ISS);
     let encoded = encode_token(&token, &key).unwrap();
 
-    let resolver = SingleKeyResolver::new(Es256Algorithm::new_verifier(*key.verifying_key()), ISS)
-        .require_kid(KID.to_vec());
+    let resolver = SingleKeyResolver::new(
+        Es256Algorithm::new_verifier(*key.verifying_key()).unwrap(),
+        ISS,
+    )
+    .require_kid(KID.to_vec());
     let err = Decoder::with_resolver(&resolver)
         .decode(&encoded)
         .unwrap_err();
@@ -136,12 +151,12 @@ fn test_keyring_registers_by_triple() {
         .with_key(
             "issuer-a",
             b"kid-a".to_vec(),
-            Box::new(Es256Algorithm::new_verifier(*key1.verifying_key())),
+            Box::new(Es256Algorithm::new_verifier(*key1.verifying_key()).unwrap()),
         )
         .with_key(
             "issuer-b",
             b"kid-b".to_vec(),
-            Box::new(Es256Algorithm::new_verifier(*key2.verifying_key())),
+            Box::new(Es256Algorithm::new_verifier(*key2.verifying_key()).unwrap()),
         );
 
     assert_eq!(resolver.key_count(), 2);
@@ -162,7 +177,7 @@ fn test_keyring_cross_issuer_confusion_rejected() {
     let resolver = KeyRingResolver::new().with_key(
         "issuer-a",
         b"kid-a".to_vec(),
-        Box::new(Es256Algorithm::new_verifier(*key1.verifying_key())),
+        Box::new(Es256Algorithm::new_verifier(*key1.verifying_key()).unwrap()),
     );
 
     let mut hint = KeyHint::new(-7).with_kid(b"kid-a".to_vec());
@@ -179,7 +194,7 @@ fn test_keyring_algorithm_mismatch_rejected() {
     let resolver = KeyRingResolver::new().with_key(
         "issuer-a",
         b"kid-a".to_vec(),
-        Box::new(Es256Algorithm::new_verifier(*key1.verifying_key())),
+        Box::new(Es256Algorithm::new_verifier(*key1.verifying_key()).unwrap()),
     );
 
     // HMAC-256 (id 5), not the registered -7
@@ -195,7 +210,7 @@ fn test_keyring_no_kid_rejected() {
     let resolver = KeyRingResolver::new().with_key(
         "issuer-a",
         b"kid-a".to_vec(),
-        Box::new(Es256Algorithm::new_verifier(*key1.verifying_key())),
+        Box::new(Es256Algorithm::new_verifier(*key1.verifying_key()).unwrap()),
     );
 
     let mut hint = KeyHint::new(-7);
@@ -213,7 +228,7 @@ fn test_keyring_no_issuer_rejected() {
     let resolver = KeyRingResolver::new().with_key(
         "issuer-a",
         b"kid-a".to_vec(),
-        Box::new(Es256Algorithm::new_verifier(*key1.verifying_key())),
+        Box::new(Es256Algorithm::new_verifier(*key1.verifying_key()).unwrap()),
     );
 
     let hint = KeyHint::new(-7).with_kid(b"kid-a".to_vec());
@@ -230,12 +245,12 @@ fn test_keyring_rotation_add_remove() {
     resolver.add_key(
         "issuer-a",
         b"kid-1".to_vec(),
-        Box::new(Es256Algorithm::new_verifier(*key.verifying_key())),
+        Box::new(Es256Algorithm::new_verifier(*key.verifying_key()).unwrap()),
     );
     resolver.add_key(
         "issuer-a",
         b"kid-2".to_vec(),
-        Box::new(Es256Algorithm::new_verifier(*key.verifying_key())),
+        Box::new(Es256Algorithm::new_verifier(*key.verifying_key()).unwrap()),
     );
     assert_eq!(resolver.key_count(), 2);
 
@@ -262,7 +277,10 @@ fn test_full_pipeline_with_keyring_and_peeked_iss() {
     // so we can exercise the (iss, kid, alg) match path via the hand-built
     // hint path below rather than through decode.
     let encoded = encode_with_kid(&token, &key, b"");
-    let resolver = SingleKeyResolver::new(Es256Algorithm::new_verifier(*key.verifying_key()), ISS);
+    let resolver = SingleKeyResolver::new(
+        Es256Algorithm::new_verifier(*key.verifying_key()).unwrap(),
+        ISS,
+    );
 
     let verified = Decoder::with_resolver(&resolver).decode(&encoded).unwrap();
     let validator = CatTokenValidator::dangerously_any_issuer()

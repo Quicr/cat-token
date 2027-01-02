@@ -194,6 +194,35 @@ fn bench_crypto_comparison(c: &mut Criterion) {
         })
     });
 
+    #[cfg(feature = "pqc")]
+    {
+        let mldsa = cat_token::crypto::MlDsa65Algorithm::new_with_key_pair().unwrap();
+        let mldsa_sig = mldsa.sign(test_data).unwrap();
+        group.bench_function("mldsa65_sign", |b| {
+            b.iter(|| black_box(mldsa.sign(test_data).unwrap()))
+        });
+        group.bench_function("mldsa65_verify", |b| {
+            b.iter(|| {
+                mldsa
+                    .verify(black_box(test_data), black_box(&mldsa_sig))
+                    .unwrap()
+            })
+        });
+
+        let mldsa87 = cat_token::crypto::MlDsa87Algorithm::new_with_key_pair().unwrap();
+        let mldsa87_sig = mldsa87.sign(test_data).unwrap();
+        group.bench_function("mldsa87_sign", |b| {
+            b.iter(|| black_box(mldsa87.sign(test_data).unwrap()))
+        });
+        group.bench_function("mldsa87_verify", |b| {
+            b.iter(|| {
+                mldsa87
+                    .verify(black_box(test_data), black_box(&mldsa87_sig))
+                    .unwrap()
+            })
+        });
+    }
+
     group.finish();
 }
 
