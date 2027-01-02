@@ -9,4 +9,8 @@ ignore = [
     # verification only; the attack targets private-key operations.
     # Awaiting rsa 0.10 stable — see docs/DEPENDENCY-DEBT.md.
     "RUSTSEC-2023-0071",
+    # crypto-bigint 0.5 (via p256 0.13): ES256 signing only. Exit: p256 0.14.
+    "RUSTSEC-2026-0387",
+    # chrono unmaintained, no vulnerability. Exit: migrate off chrono.
+    "RUSTSEC-2026-0543",
 ]

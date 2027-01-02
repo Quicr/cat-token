@@ -17,6 +17,13 @@ ignore = [
     # surface. Issuers using this crate to sign PS256 tokens ARE
     # exposed. Awaiting rsa 0.10 stable; see docs/DEPENDENCY-DEBT.md.
     { id = "RUSTSEC-2023-0071", reason = "verifier-side only; awaiting rsa 0.10 stable — see docs/DEPENDENCY-DEBT.md" },
+    # crypto-bigint 0.5 (via p256 0.13) non-constant-time arithmetic.
+    # Reachable only from ES256 *signing* (secret scalar); verification
+    # works on public values. Exit: p256 0.14; see docs/DEPENDENCY-DEBT.md.
+    { id = "RUSTSEC-2026-0387", reason = "ES256 signing only; exit is p256 0.14 — see docs/DEPENDENCY-DEBT.md" },
+    # chrono unmaintained (no known vulnerability). Public API type; exit
+    # is a migration to jiff/time/SystemTime; see docs/DEPENDENCY-DEBT.md.
+    { id = "RUSTSEC-2026-0543", reason = "unmaintained, no vulnerability; migration planned — see docs/DEPENDENCY-DEBT.md" },
 ]
 
 [licenses]
